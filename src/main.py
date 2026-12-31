@@ -28,8 +28,6 @@ class Main:
         self.config = Config(config_path)
         self.devices = self.config.get_devices()
 
-        setup_senders(self.config.config["senders"])
-
     def le_advertise_packet_handler(
         self, mac: str, adv_type: int, data: bytes, rssi: int
     ) -> None:
@@ -39,10 +37,10 @@ class Main:
             sender(res)
 
     def main(self) -> int:
-        sock = hci_open_dev(0)
-        enable_le_scan(sock, filter_duplicates=False)
-
         try:
+            setup_senders(self.config.config["senders"])
+            sock = hci_open_dev(0)
+            enable_le_scan(sock, filter_duplicates=False)
             parse_le_advertising_events(
                 sock=sock,
                 mac_addr=self.devices.keys(),
@@ -50,6 +48,8 @@ class Main:
                 debug=False,
             )
         except KeyboardInterrupt:
+            pass
+        finally:
             teardown_senders()
 
         return 0

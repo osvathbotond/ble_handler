@@ -15,13 +15,14 @@ class MongoDBSender(Sender):
         database = config["database"]
         collection = config["collection"]
 
-        self.client = MongoClient(f"mongodb://{username}:{password}@{address}:{port}/")
-        self.client.start_session()
+        self.client = MongoClient(
+            f"mongodb://{username}:{password}@{address}:{port}/", timeoutMS=10_000
+        )
         self.database = self.client[database]
         self.collection = self.database[collection]
 
     def teardown(self) -> None:
-        return
+        self.client.close()
 
     def send_message(self, name: str, _: dict, receiver: Receiver) -> None:
         self.collection.insert_one(receiver.to_json(name))

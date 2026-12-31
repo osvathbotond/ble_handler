@@ -21,11 +21,11 @@ class InfluxDBSender(Sender):
         else:
             url = f"http://{address}:{port}"
 
-        self.client = InfluxDBClient(url=url, token=token, org=org)
+        self.client = InfluxDBClient(url=url, token=token, org=org, timeout=10_000)
         self.write_api = self.client.write_api(write_options=SYNCHRONOUS)
 
     def teardown(self) -> None:
-        return
+        self.client.close()
 
     def send_message(self, name: str, settings: dict, receiver: Receiver) -> None:
         p = Point(settings["measurement"])

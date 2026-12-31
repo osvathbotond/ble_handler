@@ -5,10 +5,12 @@ import receivers
 import senders
 from receivers._abc import Receiver
 from senders._abc import Sender
+from utils.sender_worker import SenderWorker
 
 
 _RECEIVERS: dict[str, type[Receiver]] = {}
 _SENDERS: dict[str, Sender] = {}
+_WORKERS: dict[str, SenderWorker] = {}
 
 
 # Register
@@ -47,6 +49,10 @@ def get_sender(name: str) -> Sender:
         raise KeyError(f'Sender "{name}" is not available. Possible options: {options}')
 
 
+def submit_message(sender_name: str, name: str, settings: dict, reading: Receiver) -> None:
+    _WORKERS[sender_name].submit(name, settings, reading)
+
+
 def get_receivers() -> dict[str, type[Receiver]]:
     return _RECEIVERS
 
@@ -74,13 +80,34 @@ def load_senders() -> None:
 
 # Setup
 def setup_senders(config: dict) -> None:
-    for sender_name, sender in _SENDERS.items():
-        if hasattr(sender, "setup") and sender_name in config:
+    if _WORKERS:
+        raise RuntimeError("Senders are already running")
+
+    try:
+        for sender_name, sender in _SENDERS.items():
+            if sender_name not in config:
+                continue
+
+            worker = SenderWorker(sender_name, sender)
             sender.setup(config[sender_name])
+            try:
+                worker.start()
+            except BaseException:
+                sender.teardown()
+                raise
+            _WORKERS[sender_name] = worker
+    except BaseException:
+        teardown_senders()
+        raise
 
 
 # Teardown
 def teardown_senders() -> None:
-    for _, sender in _SENDERS.items():
-        if hasattr(sender, "teardown"):
-            sender.teardown()
+    for worker in _WORKERS.values():
+        worker.stop()
+        try:
+            worker.sender.teardown()
+        except Exception:
+            # A failed teardown must not prevent other workers from stopping.
+            continue
+    _WORKERS.clear()

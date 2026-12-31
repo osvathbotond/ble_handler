@@ -14,4 +14,9 @@ class Config:
             for mac, subconfig in self.config["devices"].items()
         }
 
+        for device in self.devices.values():
+            for sender in device.sender_configs:
+                if sender not in self.config["senders"]:
+                    raise ValueError(f"Device {device.mac} requires sender {sender!r}")
+
         return self.devices
