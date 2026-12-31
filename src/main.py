@@ -2,8 +2,7 @@ import logging
 from signal import SIGINT, SIGTERM, signal
 from threading import Thread
 from threading import Event
-from os.path import join
-from os.path import dirname
+from pathlib import Path
 from argparse import ArgumentParser
 
 from utils.plugin_manager import load_senders
@@ -29,7 +28,7 @@ def find_field(data: bytes, receiver: type[Receiver]) -> bytes | None:
 class Main:
     def __init__(self, config_path=None):
         if config_path is None:
-            config_path = join(dirname(__file__), "config.json")
+            config_path = Path(__file__).resolve().parents[1] / "config.json"
 
         load_senders()
         load_receivers()
@@ -100,7 +99,10 @@ class Discover:
 if __name__ == "__main__":
     parser = ArgumentParser(description="Bluetooth LE Advertising Packet Handler")
     parser.add_argument(
-        "-c", "--config", type=str, help="Path to the configuration file"
+        "-c",
+        "--config",
+        type=str,
+        help="Config file (default: config.json in the project root)",
     )
     parser.add_argument(
         "-d", "--discover", action="store_true", help="Run in discovery mode"

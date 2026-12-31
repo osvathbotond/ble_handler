@@ -44,6 +44,15 @@ class GatewayTests(unittest.TestCase):
             with patch("main.load_senders"):
                 self.gateway = Main(path)
 
+    def test_default_config_is_relative_to_entry_point(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config.json").write_text(json.dumps(self.gateway.config.config))
+            entry_point = root / "src" / "main.py"
+            with patch("main.__file__", entry_point), patch("main.load_senders"):
+                gateway = Main()
+        self.assertEqual(list(gateway.devices), [MAC])
+
     def test_discovery_and_delivery_match_complete_fields(self):
         discovery = Discover()
         ignored = [FLAGS, PACKET[:-1], b"\x12\xff" + PACKET[2:]]

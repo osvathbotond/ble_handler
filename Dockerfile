@@ -1,23 +1,28 @@
-FROM ubuntu:jammy
+ARG PYTHON_VERSION=3.13
+FROM python:${PYTHON_VERSION}-slim-bookworm AS build
 
-RUN : \
-    && apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y python3 \
-                                                         python3-pip \
-                                                         git \
-                                                         libbluetooth-dev \
-    && rm -rf /var/lib/apt/lists/* \
-    && :
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends g++ git libbluetooth-dev \
+    && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt /tmp/
-RUN python3 -m pip --no-cache-dir --disable-pip-version-check install -r /tmp/requirements.txt
+WORKDIR /app
+COPY requirements.txt ./
+RUN python3 -m pip install --no-cache-dir --target=/packages -r requirements.txt
 
-COPY build.sh /tmp/
-COPY src /src
+COPY build.sh ./
+COPY src ./src
+RUN PYTHONPATH=/packages ./build.sh
 
-WORKDIR /
-RUN /tmp/build.sh
+FROM python:${PYTHON_VERSION}-slim-bookworm
+ARG PYTHON_VERSION
 
-COPY config.json /src/config.json
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libbluetooth3 libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
 
-CMD ["python3", "/src/main.py"]
+WORKDIR /app
+COPY --from=build /packages/ /usr/local/lib/python${PYTHON_VERSION}/site-packages/
+COPY --from=build /app/src ./src
+COPY config.json ./
+
+CMD ["python3", "src/main.py"]
