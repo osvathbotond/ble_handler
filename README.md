@@ -9,6 +9,20 @@ The program requires `python3` with `pip`, `libbluetooth-dev` fir the bluetooth 
 
 Finally, the `build.sh` can build the optional c++ python binding(s).
 
+## Running the tests
+
+From the repository root, run the standard library test suite. It uses simulated BLE packets and senders, so it needs no Bluetooth adapter or external services.
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
+
+The suite always exercises the Python decoder. With `pybind11` installed, build the C++ extension and rerun the suite to exercise both decoders.
+
+```bash
+./build.sh
+```
+
 ## Docker container (optional)
 Optionally, you can build the Docker container by running
 ```

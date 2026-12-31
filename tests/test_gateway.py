@@ -1,0 +1,129 @@
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import Mock, patch
+
+from main import Discover, Main
+from utils import plugin_manager
+
+
+PACKET = bytes.fromhex("12 16 1a 18 01 02 03 04 05 06 2e fb 89 13 b8 0b 64 fe 81")
+FLAGS = bytes.fromhex("02 01 06")
+MAC = "06:05:04:03:02:01"
+
+
+class GatewayTests(unittest.TestCase):
+    def setUp(self):
+        self.slow = Mock()
+        self.fast = Mock()
+        senders = patch.dict(
+            plugin_manager.get_senders(), slow=self.slow, fast=self.fast
+        )
+        senders.start()
+        self.addCleanup(senders.stop)
+        config = {
+            "devices": {
+                MAC: {
+                    "name": "kitchen",
+                    "receiver": "pvvx",
+                    "senders": {"slow": {}, "fast": {"topic": "temperatures"}},
+                }
+            },
+            "senders": {"slow": {}, "fast": {}},
+        }
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(config))
+            with patch("main.load_senders"):
+                self.gateway = Main(path)
+
+    def test_discovery_and_delivery_match_complete_fields(self):
+        discovery = Discover()
+        ignored = [FLAGS, PACKET[:-1], b"\x12\xff" + PACKET[2:]]
+        valid = [FLAGS + PACKET, PACKET, PACKET + FLAGS]
+
+        def scan(handler, stop_event, addresses):
+            self.assertEqual(list(addresses), [MAC])
+            for data in ignored + valid:
+                handler(MAC, 3, data, -40)
+            raise KeyboardInterrupt
+
+        for data in ignored:
+            discovery.le_advertise_packet_handler(MAC, 3, data, -40)
+        self.assertEqual(discovery.devices, {})
+        for data in valid:
+            discovery.devices.clear()
+            discovery.le_advertise_packet_handler(MAC, 3, data, -40)
+            self.assertEqual(discovery.devices, {MAC: "pvvx"})
+
+        with patch("main.scan", scan):
+            self.assertEqual(self.gateway.main(), 0)
+        self.assertEqual(self.fast.send_message.call_count, 3)
+        for call in self.fast.send_message.call_args_list:
+            name, settings, reading = call.args
+            self.assertEqual(name, "kitchen")
+            self.assertEqual(settings, {"topic": "temperatures"})
+            self.assertEqual(reading.temperature, -1234)
+        self.slow.teardown.assert_called_once()
+        self.fast.teardown.assert_called_once()
+
+    def test_slow_sender_drops_only_its_newest_reading(self):
+        blocked, release, delivered = Event(), Event(), Event()
+        first_batch = Event()
+
+        def slow(name, settings, reading):
+            if reading.counter == 0:
+                blocked.set()
+                release.wait(5)
+
+        def fast(name, settings, reading):
+            if reading.counter == 50:
+                first_batch.set()
+            if reading.counter == 101:
+                delivered.set()
+
+        def scan(handler, stop_event, addresses):
+            try:
+                handler(MAC, 3, PACKET[:-2] + b"\x00\x81", -40)
+                self.assertTrue(blocked.wait(2))
+                for counter in range(1, 102):
+                    handler(MAC, 3, PACKET[:-2] + bytes([counter, 0x81]), -40)
+                    if counter == 50:
+                        self.assertTrue(first_batch.wait(2))
+                self.assertTrue(delivered.wait(2))
+                self.assertEqual(self.slow.send_message.call_count, 1)
+            finally:
+                release.set()
+
+        self.slow.send_message.side_effect = slow
+        self.fast.send_message.side_effect = fast
+        with patch("main.scan", scan):
+            with self.assertLogs("utils.sender_worker", "WARNING") as logs:
+                self.gateway.main()
+        self.assertIn("slow queue full", logs.output[0])
+        self.assertEqual(self.fast.send_message.call_count, 102)
+        counters = [
+            call.args[2].counter for call in self.slow.send_message.call_args_list
+        ]
+        self.assertEqual(counters, list(range(101)))
+
+    def test_sender_failures_are_logged_and_cleanup_continues(self):
+        self.slow.send_message.side_effect = [OSError("write failed"), None]
+        self.slow.teardown.side_effect = OSError("close failed")
+
+        def scan(handler, stop_event, addresses):
+            handler(MAC, 3, PACKET, -40)
+            handler(MAC, 3, PACKET, -40)
+            raise OSError("scan failed")
+
+        with patch("main.scan", scan):
+            with self.assertLogs("utils", "ERROR") as logs:
+                with self.assertRaisesRegex(OSError, "scan failed"):
+                    self.gateway.main()
+        self.assertEqual(self.slow.send_message.call_count, 2)
+        self.assertEqual(self.fast.send_message.call_count, 2)
+        self.fast.teardown.assert_called_once()
+        self.assertIn("write failed", logs.output[0])
+        self.assertIn("close failed", logs.output[1])
