@@ -68,6 +68,8 @@ def get_senders() -> dict[str, Sender]:
 # Load
 def load_receivers() -> None:
     for _, name, _ in walk_packages(receivers.__path__, f"{receivers.__name__}."):
+        if name.rsplit(".", 1)[-1].startswith("_"):
+            continue
         try:
             import_module(name)
         except Exception as err:

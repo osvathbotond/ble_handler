@@ -1,11 +1,14 @@
-import runpy
-import sys
 import unittest
+from importlib.util import find_spec
 from time import time
-from unittest.mock import patch
 
-from receivers import pvvx_data
-from utils.plugin_manager import get_receivers
+from receivers import _pvvx_data_py, pvvx_data
+from utils.plugin_manager import get_receiver
+
+if find_spec("receivers._pvvx_data_cpp") is not None:
+    from receivers import _pvvx_data_cpp
+else:
+    _pvvx_data_cpp = None
 
 
 PACKET = bytes.fromhex("12 16 1a 18 01 02 03 04 05 06 2e fb 89 13 b8 0b 64 fe 81")
@@ -56,21 +59,16 @@ class DecoderCases:
 
 
 class PythonDecoderTests(DecoderCases, unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        # Exercise the fallback even when the extension is installed.
-        without_native = patch.dict(sys.modules, {"receivers._pvvx_data": None})
-        with without_native, patch.dict(get_receivers()):
-            cls.decoder = runpy.run_path(pvvx_data.__file__)["PVVXData"]
+    decoder = _pvvx_data_py.PVVXData
 
 
+@unittest.skipIf(_pvvx_data_cpp is None, "Build the C++ extension with ./build.sh")
 class NativeDecoderTests(DecoderCases, unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        try:
-            from receivers._pvvx_data import PVVXData
-        except ModuleNotFoundError as error:
-            if error.name != "receivers._pvvx_data":
-                raise
-            raise unittest.SkipTest("Build the C++ extension with ./build.sh")
-        cls.decoder = PVVXData
+    decoder = _pvvx_data_cpp.PVVXData if _pvvx_data_cpp else None
+
+
+class ReceiverRegistrationTests(unittest.TestCase):
+    def test_registers_preferred_decoder(self):
+        preferred = _pvvx_data_cpp or _pvvx_data_py
+        self.assertIs(pvvx_data.PVVXData, preferred.PVVXData)
+        self.assertIs(get_receiver("pvvx"), preferred.PVVXData)

@@ -98,7 +98,7 @@ pybind11::dict toJson(const PVVXData& data, const std::string& name) {
         "battery"_a = data.battery_level);
 }
 
-PYBIND11_MODULE(_pvvx_data, m) {
+PYBIND11_MODULE(_pvvx_data_cpp, m) {
     pybind11::class_<PVVXData>(m, "PVVXData")
         .def("to_json", &toJson)
         .def_readonly("size", &PVVXData::size)
