@@ -10,9 +10,10 @@ try:
 
 except ImportError:
     from dataclasses import dataclass
-    from datetime import datetime
+    from struct import Struct
+    from time import time
 
-    from utils.bluetooth_utils import raw_packet_to_str
+    _PACKET = Struct("<BBH6shHHBBB")
 
     @register_receiver("pvvx")
     @dataclass
@@ -40,42 +41,16 @@ except ImportError:
 
         @staticmethod
         def check_type(message: bytes) -> bool:
-            message_str = raw_packet_to_str(message)
-            message_bytearray = bytearray.fromhex(message_str)
-            try:
-                return (
-                    message_bytearray[0] == 18
-                    and int.from_bytes(
-                        message_bytearray[2:4], byteorder="little", signed=False
-                    )
-                    == 6170
-                )
-            except IndexError:
-                return False
+            return len(message) >= _PACKET.size and message.startswith(
+                b"\x12\x16\x1a\x18"
+            )
 
         @classmethod
         def from_message(cls, message: bytes) -> PVVXData:
-            message_str = raw_packet_to_str(message)
-            message_bytearray = bytearray.fromhex(message_str)
+            if not cls.check_type(message):
+                raise ValueError(
+                    "Expected a complete PVVX service data field (19 bytes, UUID 0x181A)"
+                )
 
-            return cls(
-                size=message_bytearray[0],
-                uid=message_bytearray[1],
-                UUID=int.from_bytes(
-                    message_bytearray[2:4], byteorder="little", signed=False
-                ),
-                MAC=[message_bytearray[i] for i in range(4, 10)],
-                temperature=int.from_bytes(
-                    message_bytearray[10:12], byteorder="little", signed=True
-                ),
-                humidity=int.from_bytes(
-                    message_bytearray[12:14], byteorder="little", signed=False
-                ),
-                battery_mv=int.from_bytes(
-                    message_bytearray[14:16], byteorder="little", signed=False
-                ),
-                battery_level=message_bytearray[16],
-                counter=message_bytearray[17],
-                flags=message_bytearray[18],
-                timestamp=int(datetime.now().timestamp()),
-            )
+            size, uid, uuid, mac, *measurements = _PACKET.unpack_from(message)
+            return cls(size, uid, uuid, list(mac), *measurements, int(time()))

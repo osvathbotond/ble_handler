@@ -1,5 +1,4 @@
-from bluetooth._bluetooth import hci_open_dev
-from time import sleep
+from signal import SIGINT, SIGTERM, signal
 from threading import Thread
 from threading import Event
 from os.path import join
@@ -12,9 +11,15 @@ from utils.plugin_manager import setup_senders
 from utils.plugin_manager import teardown_senders
 from utils.plugin_manager import get_receivers
 from utils.config_manager import Config
-from utils.bluetooth_utils import enable_le_scan
-from utils.bluetooth_utils import parse_le_advertising_events
+from utils.bluetooth_utils import advertising_fields, scan
 from receivers._abc import Receiver
+
+
+def find_field(data: bytes, receiver: type[Receiver]) -> bytes | None:
+    for field in advertising_fields(data):
+        if receiver.check_type(field):
+            return field
+    return None
 
 
 class Main:
@@ -32,21 +37,18 @@ class Main:
         self, mac: str, adv_type: int, data: bytes, rssi: int
     ) -> None:
         device = self.devices[mac]
-        res = device.receiver.from_message(data[4:])
+        field = find_field(data, device.receiver)
+        if field is None:
+            return
+
+        res = device.receiver.from_message(field)
         for sender in device.senders:
             sender(res)
 
-    def main(self) -> int:
+    def main(self, stop_event: Event | None = None) -> int:
         try:
             setup_senders(self.config.config["senders"])
-            sock = hci_open_dev(0)
-            enable_le_scan(sock, filter_duplicates=False)
-            parse_le_advertising_events(
-                sock=sock,
-                mac_addr=self.devices.keys(),
-                handler=self.le_advertise_packet_handler,
-                debug=False,
-            )
+            scan(self.le_advertise_packet_handler, stop_event, self.devices.keys())
         except KeyboardInterrupt:
             pass
         finally:
@@ -61,45 +63,34 @@ class Discover:
 
         self.devices: dict[str, str] = {}
         self.receivers: dict[str, type[Receiver]] = get_receivers()
-        self.stop_event: Event = Event()
+        self.stop_event = Event()
 
     def le_advertise_packet_handler(
         self, mac: str, adv_type: int, data: bytes, rssi: int
     ) -> None:
         if mac not in self.devices:
             for name, receiver in self.receivers.items():
-                if receiver.check_type(data[4:]):
+                if find_field(data, receiver) is not None:
                     self.devices[mac] = name
+                    break
 
     def log(self) -> None:
-        while True:
-            for _ in range(10):
-                sleep(1)
-                if self.stop_event.is_set():
-                    return
+        while not self.stop_event.wait(10):
             print(self.devices)
 
-    def main(self) -> int:
-        sock = hci_open_dev(0)
-        enable_le_scan(sock, filter_duplicates=False)
-
-        thread_bt = Thread(
-            target=parse_le_advertising_events,
-            kwargs={
-                "sock": sock,
-                "handler": self.le_advertise_packet_handler,
-                "debug": False,
-            },
-        )
+    def main(self, stop_event: Event | None = None) -> int:
+        self.stop_event.clear()
         thread_log = Thread(target=self.log)
-
-        thread_bt.start()
         thread_log.start()
-
         try:
-            thread_bt.join()
+            scan(self.le_advertise_packet_handler, stop_event or self.stop_event)
         except KeyboardInterrupt:
+            pass
+        finally:
             self.stop_event.set()
+            thread_log.join()
+
+        return 0
 
 
 if __name__ == "__main__":
@@ -112,9 +103,12 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    if args.discover:
-        discover = Discover()
-        raise SystemExit(discover.main())
-    else:
-        main = Main(args.config)
-        raise SystemExit(main.main())
+    stop_event = Event()
+
+    def request_shutdown(signum, frame):
+        stop_event.set()
+
+    signal(SIGINT, request_shutdown)
+    signal(SIGTERM, request_shutdown)
+    app = Discover() if args.discover else Main(args.config)
+    raise SystemExit(app.main(stop_event))
