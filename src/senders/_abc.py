@@ -1,7 +1,7 @@
 from abc import ABC
 from abc import abstractmethod
 
-from receivers._abc import Receiver
+from decoders._abc import Reading
 
 
 class Sender(ABC):
@@ -12,4 +12,4 @@ class Sender(ABC):
     def teardown(self) -> None: ...
 
     @abstractmethod
-    def send_message(self, name: str, settings: dict, receiver: Receiver) -> None: ...
+    def send_message(self, name: str, settings: dict, reading: Reading) -> None: ...

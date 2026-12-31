@@ -1,5 +1,6 @@
 import json
 import unittest
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -8,6 +9,7 @@ from unittest.mock import Mock, patch
 from main import Discover, Main
 from utils import plugin_manager
 from utils.device import Device
+from translators import ReadingContext
 
 
 PACKET = bytes.fromhex("12 16 1a 18 01 02 03 04 05 06 2e fb 89 13 b8 0b 64 fe 81")
@@ -126,6 +128,84 @@ class GatewayTests(unittest.TestCase):
         device.dispatch(reading)
         device.dispatch(reading)
         self.assertEqual(sender.call_count, 2)
+
+    def test_translator_is_selected_per_sender(self):
+        config = {
+            "name": "kitchen",
+            "receiver": "pvvx",
+            "senders": {"slow": {"translator": "pvvx_d1"}, "fast": {}},
+        }
+        self.gateway.devices[MAC] = Device(MAC, config)
+
+        def scan(handler, stop_event, addresses):
+            handler(MAC, 3, PACKET, -40)
+
+        with patch("main.scan", scan):
+            self.gateway.main()
+        _, settings, translated = self.slow.send_message.call_args.args
+        self.assertEqual(settings, {})
+        data = translated.to_json("kitchen")
+        self.assertEqual(data["temperature_centi"], -1234)
+        self.assertEqual(data["mac_address"], MAC)
+        self.assertIn("id", data)
+        original = self.fast.send_message.call_args.args[2]
+        self.assertEqual(original.to_json("kitchen")["temperature"], -12.34)
+        self.assertNotIn("id", original.to_json("kitchen"))
+
+    def test_translators_share_one_immutable_context_per_reading(self):
+        config = {
+            "name": "kitchen",
+            "receiver": "pvvx",
+            "senders": {
+                "slow": {"translator": "pvvx_d1"},
+                "fast": {"translator": "pvvx_d1"},
+            },
+        }
+        translate = Mock(wraps=plugin_manager.get_translator("pvvx_d1", "pvvx"))
+        with patch("utils.device.get_translator", return_value=translate):
+            self.gateway.devices[MAC] = Device(MAC, config)
+
+        def scan(handler, stop_event, addresses):
+            # The embedded address differs from the configured advertising address.
+            packet = PACKET[:4] + bytes.fromhex("d9 44 88 38 c1 a4") + PACKET[10:]
+            handler(MAC, 3, packet, -40)
+            handler(MAC, 3, packet, -41)
+
+        with (
+            patch("main.scan", scan),
+            patch("utils.device.uuid4", return_value="test-id") as uuid,
+        ):
+            self.gateway.main()
+        uuid.assert_called_once()
+        self.slow.send_message.assert_called_once()
+        self.fast.send_message.assert_called_once()
+        self.assertEqual(translate.call_count, 2)
+        context = translate.call_args_list[0].args[1]
+        self.assertIs(context, translate.call_args_list[1].args[1])
+        self.assertEqual(
+            context, ReadingContext(mac=MAC, name="kitchen", measurement_id="test-id")
+        )
+        with self.assertRaises(FrozenInstanceError):
+            context.name = "changed"
+        for sender in (self.slow, self.fast):
+            data = sender.send_message.call_args.args[2].to_json("kitchen")
+            self.assertEqual(data["mac_address"], MAC)
+            self.assertEqual(data["id"], "test-id")
+
+    def test_invalid_translators_fail_at_device_setup(self):
+        config = {
+            "name": "kitchen",
+            "receiver": "pvvx",
+            "senders": {"fast": {"translator": "missing"}},
+        }
+        with self.assertRaisesRegex(ValueError, "Unknown translator"):
+            Device(MAC, config)
+
+        config["senders"]["fast"]["translator"] = "pvvx_d1"
+        config["receiver"] = "other"
+        with patch.dict(plugin_manager.get_decoders(), other=Mock()):
+            with self.assertRaisesRegex(ValueError, 'requires decoder "pvvx"'):
+                Device(MAC, config)
 
     def test_slow_sender_drops_only_its_newest_reading(self):
         blocked, release, delivered = Event(), Event(), Event()

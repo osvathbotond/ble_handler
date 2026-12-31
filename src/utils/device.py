@@ -1,11 +1,14 @@
 import logging
 from functools import partial
 from typing import Callable
+from uuid import uuid4
 
 from utils.plugin_manager import get_sender
 from utils.plugin_manager import submit_message
-from utils.plugin_manager import get_receiver
-from receivers._abc import Receiver
+from utils.plugin_manager import get_decoder
+from utils.plugin_manager import get_translator
+from decoders._abc import Decoder, Reading
+from translators import ReadingContext
 
 
 logger = logging.getLogger(__name__)
@@ -14,22 +17,31 @@ logger = logging.getLogger(__name__)
 class Device:
     def __init__(self, mac: str, config: dict) -> None:
         self.mac: str = mac
-        self.receiver: type[Receiver] = get_receiver(config["receiver"])
-        self.receiver_name: str = config["receiver"]
+        self.name: str = config["name"]
+        self.decoder_name: str = config["receiver"]
+        self.decoder: type[Decoder] = get_decoder(self.decoder_name)
         self._last_counter: int | None = None
         self.sender_configs: dict = config["senders"]
 
-        self.senders: list[Callable[[Receiver], None]] = []
+        self.senders: list[Callable[[Reading, ReadingContext], None]] = []
         for sender, settings in self.sender_configs.items():
             get_sender(sender)
-            self.senders.append(partial(submit_message, sender, config["name"], settings))
+            options = settings.copy()
+            translator = None
+            if "translator" in options:
+                translator_name = options.pop("translator")
+                translator = get_translator(translator_name, self.decoder_name)
+            self.senders.append(
+                partial(submit_message, sender, options, translator=translator)
+            )
 
-    def dispatch(self, reading: Receiver) -> None:
+    def dispatch(self, reading: Reading) -> None:
         counter = getattr(reading, "counter", None)
         if counter is not None and counter == self._last_counter:
             logger.debug("Skipping duplicate from %s (counter %d)", self.mac, counter)
             return
 
         self._last_counter = counter
+        context = ReadingContext(mac=self.mac, name=self.name, measurement_id=str(uuid4()))
         for sender in self.senders:
-            sender(reading)
+            sender(reading, context)

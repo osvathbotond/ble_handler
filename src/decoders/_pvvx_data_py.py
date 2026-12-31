@@ -4,13 +4,11 @@ from dataclasses import dataclass
 from struct import Struct
 from time import time
 
-from receivers._abc import Receiver
-
 _PACKET = Struct("<BBH6shHHBBB")
 
 
 @dataclass
-class PVVXData(Receiver):
+class PVVXData:
     size: int
     uid: int
     UUID: int
@@ -32,18 +30,16 @@ class PVVXData(Receiver):
             "battery": self.battery_level,
         }
 
-    @staticmethod
-    def check_type(message: bytes) -> bool:
-        return len(message) >= _PACKET.size and message.startswith(
-            b"\x12\x16\x1a\x18"
+
+def check_type(message: bytes) -> bool:
+    return len(message) >= _PACKET.size and message.startswith(b"\x12\x16\x1a\x18")
+
+
+def decode(message: bytes) -> PVVXData:
+    if not check_type(message):
+        raise ValueError(
+            "Expected a complete PVVX service data field (19 bytes, UUID 0x181A)"
         )
 
-    @classmethod
-    def from_message(cls, message: bytes) -> PVVXData:
-        if not cls.check_type(message):
-            raise ValueError(
-                "Expected a complete PVVX service data field (19 bytes, UUID 0x181A)"
-            )
-
-        size, uid, uuid, mac, *measurements = _PACKET.unpack_from(message)
-        return cls(size, uid, uuid, list(mac), *measurements, int(time()))
+    size, uid, uuid, mac, *measurements = _PACKET.unpack_from(message)
+    return PVVXData(size, uid, uuid, list(mac), *measurements, int(time()))

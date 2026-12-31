@@ -2,8 +2,8 @@ from influxdb_client import InfluxDBClient
 from influxdb_client import Point
 from influxdb_client.client.write_api import SYNCHRONOUS
 
+from decoders._abc import Reading
 from senders._abc import Sender
-from receivers._abc import Receiver
 from utils.plugin_manager import register_sender
 
 
@@ -27,10 +27,10 @@ class InfluxDBSender(Sender):
     def teardown(self) -> None:
         self.client.close()
 
-    def send_message(self, name: str, settings: dict, receiver: Receiver) -> None:
+    def send_message(self, name: str, settings: dict, reading: Reading) -> None:
         p = Point(settings["measurement"])
 
-        for key, value in receiver.to_json(name).items():
+        for key, value in reading.to_json(name).items():
             match settings["typemap"][key]:
                 case "time":
                     p.time(value, "s")

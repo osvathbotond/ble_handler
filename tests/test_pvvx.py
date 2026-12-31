@@ -2,11 +2,11 @@ import unittest
 from importlib.util import find_spec
 from time import time
 
-from receivers import _pvvx_data_py, pvvx_data
-from utils.plugin_manager import get_receiver
+from decoders import _pvvx_data_py, pvvx
+from utils.plugin_manager import get_decoder
 
-if find_spec("receivers._pvvx_data_cpp") is not None:
-    from receivers import _pvvx_data_cpp
+if find_spec("decoders._pvvx_data_cpp") is not None:
+    from decoders import _pvvx_data_cpp
 else:
     _pvvx_data_cpp = None
 
@@ -17,7 +17,7 @@ PACKET = bytes.fromhex("12 16 1a 18 01 02 03 04 05 06 2e fb 89 13 b8 0b 64 fe 81
 class DecoderCases:
     def test_decodes_all_fields_and_json(self):
         before = int(time())
-        reading = self.decoder.from_message(PACKET)
+        reading = self.decoder.decode(PACKET)
         self.assertLessEqual(before, reading.timestamp)
         self.assertLessEqual(reading.timestamp, int(time()))
         self.assertEqual((reading.size, reading.uid, reading.UUID), (18, 22, 0x181A))
@@ -42,7 +42,7 @@ class DecoderCases:
     def test_accepts_trailing_fields(self):
         data = PACKET + bytes.fromhex("02 01 06")
         self.assertTrue(self.decoder.check_type(data))
-        self.assertEqual(self.decoder.from_message(data).flags, 0x81)
+        self.assertEqual(self.decoder.decode(data).flags, 0x81)
 
     def test_rejects_truncated_packets_and_wrong_headers(self):
         invalid = [PACKET[:size] for size in range(len(PACKET))]
@@ -55,20 +55,23 @@ class DecoderCases:
             with self.subTest(data=data.hex()):
                 self.assertFalse(self.decoder.check_type(data))
                 with self.assertRaises(ValueError):
-                    self.decoder.from_message(data)
+                    self.decoder.decode(data)
 
 
 class PythonDecoderTests(DecoderCases, unittest.TestCase):
-    decoder = _pvvx_data_py.PVVXData
+    decoder = _pvvx_data_py
 
 
 @unittest.skipIf(_pvvx_data_cpp is None, "Build the C++ extension with ./build.sh")
 class NativeDecoderTests(DecoderCases, unittest.TestCase):
-    decoder = _pvvx_data_cpp.PVVXData if _pvvx_data_cpp else None
+    decoder = _pvvx_data_cpp
 
 
-class ReceiverRegistrationTests(unittest.TestCase):
+class DecoderRegistrationTests(unittest.TestCase):
     def test_registers_preferred_decoder(self):
         preferred = _pvvx_data_cpp or _pvvx_data_py
-        self.assertIs(pvvx_data.PVVXData, preferred.PVVXData)
-        self.assertIs(get_receiver("pvvx"), preferred.PVVXData)
+        decoder = get_decoder("pvvx")
+        self.assertIs(decoder, pvvx.PVVXDecoder)
+        self.assertIs(pvvx.PVVXData, preferred.PVVXData)
+        self.assertTrue(decoder.check_type(PACKET))
+        self.assertIsInstance(decoder.decode(PACKET), pvvx.PVVXData)

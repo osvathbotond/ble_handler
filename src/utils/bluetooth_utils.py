@@ -23,6 +23,11 @@ REPORT_HEADER = Struct("<Bx6sB")
 Advertisement = tuple[str, int, bytes, int]
 
 
+def format_mac(address: bytes) -> str:
+    """Format a little-endian Bluetooth address in display order."""
+    return address[::-1].hex(":").upper()
+
+
 def parse_advertising_reports(packet: bytes) -> list[Advertisement]:
     """Return all reports in a complete HCI event, or [] for an invalid event."""
     if len(packet) < 5 or packet[:2] != bytes((HCI_EVENT, LE_META_EVENT)):
@@ -41,7 +46,7 @@ def parse_advertising_reports(packet: bytes) -> list[Advertisement]:
         if length > 31 or end >= len(packet):
             return []
 
-        mac = address[::-1].hex(":").upper()
+        mac = format_mac(address)
         rssi = int.from_bytes(packet[end : end + 1], signed=True)
         reports.append((mac, event_type, packet[start:end], rssi))
         offset = end + 1

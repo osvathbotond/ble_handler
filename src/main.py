@@ -6,21 +6,22 @@ from pathlib import Path
 from argparse import ArgumentParser
 
 from utils.plugin_manager import load_senders
-from utils.plugin_manager import load_receivers
+from utils.plugin_manager import load_decoders
+from utils.plugin_manager import load_translators
 from utils.plugin_manager import setup_senders
 from utils.plugin_manager import teardown_senders
-from utils.plugin_manager import get_receivers
+from utils.plugin_manager import get_decoders
 from utils.config_manager import Config
 from utils.bluetooth_utils import advertising_fields, scan
-from receivers._abc import Receiver
+from decoders._abc import Decoder
 
 
 logger = logging.getLogger(__name__)
 
 
-def find_field(data: bytes, receiver: type[Receiver]) -> bytes | None:
+def find_field(data: bytes, decoder: type[Decoder]) -> bytes | None:
     for field in advertising_fields(data):
-        if receiver.check_type(field):
+        if decoder.check_type(field):
             return field
     return None
 
@@ -31,7 +32,8 @@ class Main:
             config_path = Path(__file__).resolve().parents[1] / "config.json"
 
         load_senders()
-        load_receivers()
+        load_decoders()
+        load_translators()
 
         self.config = Config(config_path)
         self.devices = self.config.get_devices()
@@ -40,12 +42,13 @@ class Main:
         self, mac: str, adv_type: int, data: bytes, rssi: int
     ) -> None:
         device = self.devices[mac]
-        field = find_field(data, device.receiver)
+        field = find_field(data, device.decoder)
         if field is None:
-            logger.debug("No %s field from %s", device.receiver_name, mac)
+            logger.debug("No %s field from %s", device.decoder_name, mac)
             return
 
-        device.dispatch(device.receiver.from_message(field))
+        reading = device.decoder.decode(field)
+        device.dispatch(reading)
 
     def main(self, stop_event: Event | None = None) -> int:
         try:
@@ -61,18 +64,18 @@ class Main:
 
 class Discover:
     def __init__(self) -> None:
-        load_receivers()
+        load_decoders()
 
         self.devices: dict[str, str] = {}
-        self.receivers: dict[str, type[Receiver]] = get_receivers()
+        self.decoders: dict[str, type[Decoder]] = get_decoders()
         self.stop_event = Event()
 
     def le_advertise_packet_handler(
         self, mac: str, adv_type: int, data: bytes, rssi: int
     ) -> None:
         if mac not in self.devices:
-            for name, receiver in self.receivers.items():
-                if find_field(data, receiver) is not None:
+            for name, decoder in self.decoders.items():
+                if find_field(data, decoder) is not None:
                     self.devices[mac] = name
                     logger.info("Discovered %s device %s", name, mac)
                     break

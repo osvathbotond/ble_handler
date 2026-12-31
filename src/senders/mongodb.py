@@ -1,7 +1,7 @@
 from pymongo import MongoClient
 
+from decoders._abc import Reading
 from senders._abc import Sender
-from receivers._abc import Receiver
 from utils.plugin_manager import register_sender
 
 
@@ -24,5 +24,5 @@ class MongoDBSender(Sender):
     def teardown(self) -> None:
         self.client.close()
 
-    def send_message(self, name: str, _: dict, receiver: Receiver) -> None:
-        self.collection.insert_one(receiver.to_json(name))
+    def send_message(self, name: str, _: dict, reading: Reading) -> None:
+        self.collection.insert_one(reading.to_json(name))

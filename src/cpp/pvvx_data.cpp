@@ -99,6 +99,9 @@ pybind11::dict toJson(const PVVXData& data, const std::string& name) {
 }
 
 PYBIND11_MODULE(_pvvx_data_cpp, m) {
+    m.def("check_type", &checkType);
+    m.def("decode", &PVVXDataFromMessage);
+
     pybind11::class_<PVVXData>(m, "PVVXData")
         .def("to_json", &toJson)
         .def_readonly("size", &PVVXData::size)
@@ -111,7 +114,5 @@ PYBIND11_MODULE(_pvvx_data_cpp, m) {
         .def_readonly("battery_level", &PVVXData::battery_level)
         .def_readonly("counter", &PVVXData::counter)
         .def_readonly("flags", &PVVXData::flags)
-        .def_readonly("timestamp", &PVVXData::timestamp)
-        .def_static("check_type", &checkType)
-        .def_static("from_message", &PVVXDataFromMessage);
+        .def_readonly("timestamp", &PVVXData::timestamp);
 }

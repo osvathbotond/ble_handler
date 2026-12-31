@@ -1,5 +1,5 @@
+from decoders._abc import Reading
 from senders._abc import Sender
-from receivers._abc import Receiver
 from utils.plugin_manager import register_sender
 
 
@@ -11,5 +11,5 @@ class PrintSender(Sender):
     def teardown(self) -> None:
         return
 
-    def send_message(self, name: str, _: dict, receiver: Receiver) -> None:
-        print(receiver.to_json(name), flush=True)
+    def send_message(self, name: str, _: dict, reading: Reading) -> None:
+        print(reading.to_json(name), flush=True)

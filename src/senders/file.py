@@ -1,7 +1,7 @@
 import json
 
+from decoders._abc import Reading
 from senders._abc import Sender
-from receivers._abc import Receiver
 from utils.plugin_manager import register_sender
 
 
@@ -14,10 +14,10 @@ class FileSender(Sender):
         for file in self.files.values():
             file.close()
 
-    def send_message(self, name: str, settings: dict, receiver: Receiver) -> None:
+    def send_message(self, name: str, settings: dict, reading: Reading) -> None:
         fn = settings["filename"]
         if fn not in self.files:
             self.files[fn] = open(fn, "a")
 
         file = self.files[fn]
-        file.write(f"{json.dumps(receiver.to_json(name))}\n")
+        file.write(f"{json.dumps(reading.to_json(name))}\n")
