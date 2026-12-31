@@ -1,3 +1,4 @@
+import logging
 from signal import SIGINT, SIGTERM, signal
 from threading import Thread
 from threading import Event
@@ -13,6 +14,9 @@ from utils.plugin_manager import get_receivers
 from utils.config_manager import Config
 from utils.bluetooth_utils import advertising_fields, scan
 from receivers._abc import Receiver
+
+
+logger = logging.getLogger(__name__)
 
 
 def find_field(data: bytes, receiver: type[Receiver]) -> bytes | None:
@@ -39,6 +43,7 @@ class Main:
         device = self.devices[mac]
         field = find_field(data, device.receiver)
         if field is None:
+            logger.debug("No %s field from %s", device.receiver_name, mac)
             return
 
         res = device.receiver.from_message(field)
@@ -72,6 +77,7 @@ class Discover:
             for name, receiver in self.receivers.items():
                 if find_field(data, receiver) is not None:
                     self.devices[mac] = name
+                    logger.info("Discovered %s device %s", name, mac)
                     break
 
     def log(self) -> None:
@@ -101,7 +107,18 @@ if __name__ == "__main__":
     parser.add_argument(
         "-d", "--discover", action="store_true", help="Run in discovery mode"
     )
+    parser.add_argument(
+        "--log-level",
+        type=str.upper,
+        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
+        default="INFO",
+        help="Diagnostic log level (default: INFO)",
+    )
     args = parser.parse_args()
+    logging.basicConfig(
+        level=args.log_level,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
 
     stop_event = Event()
 
@@ -110,5 +127,11 @@ if __name__ == "__main__":
 
     signal(SIGINT, request_shutdown)
     signal(SIGTERM, request_shutdown)
-    app = Discover() if args.discover else Main(args.config)
-    raise SystemExit(app.main(stop_event))
+
+    try:
+        app = Discover() if args.discover else Main(args.config)
+        exit_code = app.main(stop_event)
+    except Exception:
+        logger.exception("BLE handler failed")
+        exit_code = 1
+    raise SystemExit(exit_code)

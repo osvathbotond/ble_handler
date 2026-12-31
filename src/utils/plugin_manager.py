@@ -1,11 +1,15 @@
 from pkgutil import walk_packages
 from importlib import import_module
+import logging
 
 import receivers
 import senders
 from receivers._abc import Receiver
 from senders._abc import Sender
 from utils.sender_worker import SenderWorker
+
+
+logger = logging.getLogger(__name__)
 
 
 _RECEIVERS: dict[str, type[Receiver]] = {}
@@ -67,7 +71,7 @@ def load_receivers() -> None:
         try:
             import_module(name)
         except Exception as err:
-            print(f'Could not load module "{name}": {err!r}')
+            logger.warning("Could not load receiver module %s: %s", name, err)
 
 
 def load_senders() -> None:
@@ -75,7 +79,7 @@ def load_senders() -> None:
         try:
             import_module(name)
         except Exception as err:
-            print(f'Could not load module "{name}": {err!r}')
+            logger.warning("Could not load sender module %s: %s", name, err)
 
 
 # Setup
@@ -96,6 +100,7 @@ def setup_senders(config: dict) -> None:
                 sender.teardown()
                 raise
             _WORKERS[sender_name] = worker
+            logger.info("Started sender %s", sender_name)
     except BaseException:
         teardown_senders()
         raise
@@ -103,11 +108,12 @@ def setup_senders(config: dict) -> None:
 
 # Teardown
 def teardown_senders() -> None:
-    for worker in _WORKERS.values():
+    for name, worker in _WORKERS.items():
         worker.stop()
         try:
             worker.sender.teardown()
         except Exception:
-            # A failed teardown must not prevent other workers from stopping.
-            continue
+            logger.exception("Failed to shut down sender %s", name)
+        else:
+            logger.info("Stopped sender %s", name)
     _WORKERS.clear()

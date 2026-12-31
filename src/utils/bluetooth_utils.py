@@ -2,10 +2,13 @@
 
 from collections.abc import Callable, Collection, Iterator
 from contextlib import closing
+import logging
 from select import select
 from struct import Struct, pack
 from threading import Event
-from traceback import print_exc
+
+
+logger = logging.getLogger(__name__)
 
 
 HCI_EVENT = 0x04
@@ -80,20 +83,23 @@ def scan(
         bluez.hci_send_cmd(sock, LE_CONTROL, SET_SCAN_ENABLE, b"\x01\x00")
         try:
             sock.setsockopt(bluez.SOL_HCI, bluez.HCI_FILTER, event_filter)
+            logger.info("Started BLE scan on hci0")
             while stop_event is None or not stop_event.is_set():
                 if stop_event is not None and not select([sock], [], [], 0.5)[0]:
                     continue
 
                 # Three header bytes plus up to 255 bytes of event parameters.
-                for report in parse_advertising_reports(sock.recv(258)):
-                    if mac_addr is not None and report[0] not in mac_addr:
+                for mac, event_type, data, rssi in parse_advertising_reports(sock.recv(258)):
+                    if mac_addr is not None and mac not in mac_addr:
                         continue
+                    logger.debug("Advertisement from %s, RSSI %d dBm", mac, rssi)
                     try:
-                        handler(*report)
+                        handler(mac, event_type, data, rssi)
                     except Exception:
-                        print_exc()
+                        logger.exception("Failed to process advertisement from %s", mac)
         finally:
             try:
                 sock.setsockopt(bluez.SOL_HCI, bluez.HCI_FILTER, previous)
             finally:
                 bluez.hci_send_cmd(sock, LE_CONTROL, SET_SCAN_ENABLE, b"\x00\x00")
+                logger.info("Stopped BLE scan on hci0")
