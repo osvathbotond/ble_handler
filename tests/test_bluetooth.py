@@ -38,7 +38,6 @@ class ScanTests(unittest.TestCase):
     def setUp(self):
         self.bluez = Mock()
         self.sock = self.bluez.hci_open_dev.return_value
-        self.sock.getsockopt.return_value = b"old"
         self.bluez.hci_filter_new.return_value = b"new"
         self.stop = Event()
         self.handler = Mock()
@@ -54,8 +53,9 @@ class ScanTests(unittest.TestCase):
         self.addCleanup(select_patch.stop)
 
     def assert_clean_shutdown(self):
-        self.sock.setsockopt.assert_called_with(
-            self.bluez.SOL_HCI, self.bluez.HCI_FILTER, b"old"
+        self.sock.getsockopt.assert_not_called()
+        self.sock.setsockopt.assert_called_once_with(
+            self.bluez.SOL_HCI, self.bluez.HCI_FILTER, b"new"
         )
         self.bluez.hci_send_cmd.assert_called_with(self.sock, 8, 12, b"\x00\x00")
         self.sock.close.assert_called_once()
@@ -70,7 +70,7 @@ class ScanTests(unittest.TestCase):
         self.sock.recv.assert_not_called()
         self.assert_clean_shutdown()
 
-    def test_read_error_restores_filter_and_disables_scan(self):
+    def test_read_error_disables_scan_and_closes_socket(self):
         self.sock.recv.side_effect = OSError("adapter disconnected")
         with self.assertRaises(OSError):
             scan(self.handler)

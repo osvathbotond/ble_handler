@@ -72,7 +72,6 @@ def scan(
     import bluetooth._bluetooth as bluez
 
     with closing(bluez.hci_open_dev(0)) as sock:
-        previous = sock.getsockopt(bluez.SOL_HCI, bluez.HCI_FILTER, 14)
         event_filter = bluez.hci_filter_new()
         bluez.hci_filter_set_ptype(event_filter, HCI_EVENT)
         bluez.hci_filter_set_event(event_filter, LE_META_EVENT)
@@ -98,8 +97,5 @@ def scan(
                     except Exception:
                         logger.exception("Failed to process advertisement from %s", mac)
         finally:
-            try:
-                sock.setsockopt(bluez.SOL_HCI, bluez.HCI_FILTER, previous)
-            finally:
-                bluez.hci_send_cmd(sock, LE_CONTROL, SET_SCAN_ENABLE, b"\x00\x00")
-                logger.info("Stopped BLE scan on hci0")
+            bluez.hci_send_cmd(sock, LE_CONTROL, SET_SCAN_ENABLE, b"\x00\x00")
+            logger.info("Stopped BLE scan on hci0")
