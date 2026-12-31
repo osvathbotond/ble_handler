@@ -46,9 +46,7 @@ class Main:
             logger.debug("No %s field from %s", device.receiver_name, mac)
             return
 
-        res = device.receiver.from_message(field)
-        for sender in device.senders:
-            sender(res)
+        device.dispatch(device.receiver.from_message(field))
 
     def main(self, stop_event: Event | None = None) -> int:
         try:

@@ -7,11 +7,16 @@ from unittest.mock import Mock, patch
 
 from main import Discover, Main
 from utils import plugin_manager
+from utils.device import Device
 
 
 PACKET = bytes.fromhex("12 16 1a 18 01 02 03 04 05 06 2e fb 89 13 b8 0b 64 fe 81")
 FLAGS = bytes.fromhex("02 01 06")
 MAC = "06:05:04:03:02:01"
+
+
+def packet_with_counter(counter: int) -> bytes:
+    return PACKET[:-2] + bytes([counter, PACKET[-1]])
 
 
 class GatewayTests(unittest.TestCase):
@@ -42,7 +47,11 @@ class GatewayTests(unittest.TestCase):
     def test_discovery_and_delivery_match_complete_fields(self):
         discovery = Discover()
         ignored = [FLAGS, PACKET[:-1], b"\x12\xff" + PACKET[2:]]
-        valid = [FLAGS + PACKET, PACKET, PACKET + FLAGS]
+        valid = [
+            FLAGS + PACKET,
+            packet_with_counter(255),
+            packet_with_counter(0) + FLAGS,
+        ]
 
         def scan(handler, stop_event, addresses):
             self.assertEqual(list(addresses), [MAC])
@@ -69,6 +78,46 @@ class GatewayTests(unittest.TestCase):
         self.slow.teardown.assert_called_once()
         self.fast.teardown.assert_called_once()
 
+    def test_deduplicates_per_device_before_dispatch_and_allows_rollover(self):
+        other_mac = "66:55:44:33:22:11"
+        self.gateway.devices[other_mac] = Device(
+            other_mac, {"name": "office", "receiver": "pvvx", "senders": {"fast": {}}}
+        )
+
+        def scan(handler, stop_event, addresses):
+            for counter in (0, 0, 255, 255, 0, 0):
+                handler(MAC, 3, packet_with_counter(counter), -40)
+                handler(other_mac, 3, packet_with_counter(counter), -60)
+
+        with patch("main.scan", scan):
+            self.gateway.main()
+
+        received = [
+            (call.args[0], call.args[2].counter)
+            for call in self.fast.send_message.call_args_list
+        ]
+        self.assertEqual(
+            received,
+            [
+                ("kitchen", 0),
+                ("office", 0),
+                ("kitchen", 255),
+                ("office", 255),
+                ("kitchen", 0),
+                ("office", 0),
+            ],
+        )
+        self.assertEqual(self.slow.send_message.call_count, 3)
+
+    def test_readings_without_counters_are_always_forwarded(self):
+        device = self.gateway.devices[MAC]
+        sender = Mock()
+        device.senders = [sender]
+        reading = Mock(spec=["to_json"])
+        device.dispatch(reading)
+        device.dispatch(reading)
+        self.assertEqual(sender.call_count, 2)
+
     def test_slow_sender_drops_only_its_newest_reading(self):
         blocked, release, delivered = Event(), Event(), Event()
         first_batch = Event()
@@ -86,10 +135,10 @@ class GatewayTests(unittest.TestCase):
 
         def scan(handler, stop_event, addresses):
             try:
-                handler(MAC, 3, PACKET[:-2] + b"\x00\x81", -40)
+                handler(MAC, 3, packet_with_counter(0), -40)
                 self.assertTrue(blocked.wait(2))
                 for counter in range(1, 102):
-                    handler(MAC, 3, PACKET[:-2] + bytes([counter, 0x81]), -40)
+                    handler(MAC, 3, packet_with_counter(counter), -40)
                     if counter == 50:
                         self.assertTrue(first_batch.wait(2))
                 self.assertTrue(delivered.wait(2))
@@ -114,7 +163,7 @@ class GatewayTests(unittest.TestCase):
         self.slow.teardown.side_effect = OSError("close failed")
 
         def scan(handler, stop_event, addresses):
-            handler(MAC, 3, PACKET, -40)
+            handler(MAC, 3, packet_with_counter(255), -40)
             handler(MAC, 3, PACKET, -40)
             raise OSError("scan failed")
 
