@@ -1,0 +1,142 @@
+import json
+import unittest
+from importlib.util import find_spec
+from threading import Event
+from unittest.mock import Mock, patch
+
+from senders.file import FileSender
+from senders.print import PrintSender
+from translators import ReadingContext
+from utils.sender_worker import SenderWorker
+
+
+class BatchingTests(unittest.TestCase):
+    def setUp(self):
+        self.sender = Mock()
+        self.reading = Mock()
+        self.context = ReadingContext(mac="sensor", name="kitchen", measurement_id="id")
+
+    def test_timeout_flushes_while_idle(self):
+        delivered = Event()
+        self.sender.send_batch.side_effect = lambda batch: delivered.set()
+        worker = SenderWorker("test", self.sender, batch={"timeout_seconds": 0.02})
+        worker.start()
+        try:
+            worker.submit({}, self.reading, self.context)
+            self.assertTrue(delivered.wait(2))
+        finally:
+            worker.stop()
+        self.sender.send_batch.assert_called_once_with([("kitchen", {}, self.reading)])
+
+    def test_startup_warns_only_for_batched_fallback_senders(self):
+        fallback = SenderWorker("print", PrintSender(), batch={})
+        with self.assertLogs("utils.sender_worker", "WARNING") as logs:
+            fallback.start()
+            fallback.stop()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("print", logs.output[0])
+        self.assertIn("sent individually", logs.output[0])
+
+        with self.assertNoLogs("utils.sender_worker", "WARNING"):
+            for worker in (
+                SenderWorker("print", PrintSender()),
+                SenderWorker("file", FileSender(), batch={}),
+            ):
+                worker.start()
+                worker.stop()
+
+    def test_new_readings_do_not_reset_deadline(self):
+        worker = SenderWorker("test", self.sender, batch={"timeout_seconds": 10})
+        for _ in range(3):
+            worker.submit({}, self.reading, self.context)
+        worker.queue.put(None)
+        with patch("utils.sender_worker.monotonic", side_effect=[0, 5, 10, 11, 12]):
+            worker.run()
+        sizes = [len(call.args[0]) for call in self.sender.send_batch.call_args_list]
+        self.assertEqual(sizes, [2, 1])
+
+    def test_default_batch_continues_after_one_failed_send(self):
+        sender = PrintSender()
+        batch = [("kitchen", {}, self.reading), ("office", {}, self.reading)]
+        send = patch.object(sender, "send_message", side_effect=[OSError("failed"), None])
+        with (
+            send as deliver,
+            self.assertLogs("senders._abc", "ERROR") as logs,
+        ):
+            sender.send_batch(batch)
+        self.assertIn("kitchen", logs.output[0])
+        self.assertEqual([call.args for call in deliver.call_args_list], batch)
+
+    def test_invalid_batch_settings_fail_before_worker_starts(self):
+        invalid = [
+            False,
+            {"size": 0},
+            {"size": True},
+            {"timeout_seconds": 0},
+            {"timeout_seconds": float("inf")},
+            {"timeout_seconds": "30"},
+        ]
+        for batch in invalid:
+            with self.subTest(batch=batch), self.assertRaises(ValueError):
+                SenderWorker("test", self.sender, batch=batch)
+
+
+class BulkSenderTests(unittest.TestCase):
+    def setUp(self):
+        self.reading = Mock()
+        self.reading.to_json.side_effect = lambda name: {
+            "name": name, "timestamp": 123, "temperature": 21.5
+        }
+
+    def test_file_writes_one_block_per_filename_in_arrival_order(self):
+        sender = FileSender()
+        sender.setup({})
+        first, second = Mock(), Mock()
+        sender.files = {"a.json": first, "b.json": second}
+        sender.send_batch([
+            ("kitchen", {"filename": "a.json"}, self.reading),
+            ("office", {"filename": "b.json"}, self.reading),
+            ("hall", {"filename": "a.json"}, self.reading),
+        ])
+        for file, names in [(first, ["kitchen", "hall"]), (second, ["office"])]:
+            file.write.assert_called_once()
+            text = file.write.call_args.args[0]
+            self.assertTrue(text.endswith("\n"))
+            self.assertEqual([json.loads(line)["name"] for line in text.splitlines()], names)
+
+    @unittest.skipUnless(find_spec("pymongo"), "PyMongo is optional")
+    def test_mongodb_inserts_independent_documents_in_one_call(self):
+        from senders.mongodb import MongoDBSender
+
+        sender = MongoDBSender()
+        sender.collection = Mock()
+        shared = {"temperature": 21.5}
+        self.reading.to_json.side_effect = None
+        self.reading.to_json.return_value = shared
+        sender.send_batch([("kitchen", {}, self.reading), ("office", {}, self.reading)])
+        sender.collection.insert_many.assert_called_once_with([shared, shared], ordered=False)
+        documents = sender.collection.insert_many.call_args.args[0]
+        self.assertIsNot(documents[0], documents[1])
+        self.assertIsNot(documents[0], shared)
+
+    @unittest.skipUnless(find_spec("influxdb_client"), "InfluxDB client is optional")
+    def test_influxdb_writes_valid_points_with_individual_measurements(self):
+        from senders.influxdb import InfluxDBSender
+
+        sender = InfluxDBSender()
+        sender.write_api = Mock()
+        sender.bucket = "sensors"
+        typemap = {"name": "tag", "timestamp": "time", "temperature": "field"}
+        with self.assertLogs("senders._abc", "ERROR"):
+            sender.send_batch([
+                ("kitchen", {"measurement": "inside", "typemap": typemap}, self.reading),
+                ("invalid", {}, self.reading),
+                ("garden", {"measurement": "outside", "typemap": typemap}, self.reading),
+            ])
+        sender.write_api.write.assert_called_once()
+        args = sender.write_api.write.call_args.kwargs
+        self.assertEqual(args["bucket"], "sensors")
+        self.assertEqual(
+            [point.to_line_protocol() for point in args["record"]],
+            ["inside,name=kitchen temperature=21.5 123", "outside,name=garden temperature=21.5 123"],
+        )
