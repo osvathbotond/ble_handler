@@ -18,7 +18,11 @@ class Device:
     def __init__(self, mac: str, config: dict) -> None:
         self.mac: str = mac
         self.name: str = config["name"]
-        self.decoder_name: str = config["receiver"]
+        if "receiver" in config:
+            raise ValueError(f"Device {mac}: replace 'receiver' with 'decoder'")
+        if "decoder" not in config:
+            raise ValueError(f"Device {mac} requires a 'decoder'")
+        self.decoder_name: str = config["decoder"]
         self.decoder: type[Decoder] = get_decoder(self.decoder_name)
         self._last_counter: int | None = None
         self.sender_configs: dict = config["senders"]

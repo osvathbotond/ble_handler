@@ -34,7 +34,7 @@ class GatewayTests(unittest.TestCase):
             "devices": {
                 MAC: {
                     "name": "kitchen",
-                    "receiver": "pvvx",
+                    "decoder": "pvvx",
                     "senders": {"slow": {}, "fast": {"topic": "temperatures"}},
                 }
             },
@@ -45,6 +45,11 @@ class GatewayTests(unittest.TestCase):
             path.write_text(json.dumps(config))
             with patch("main.load_senders"):
                 self.gateway = Main(path)
+
+    def test_legacy_receiver_key_reports_migration(self):
+        config = {"name": "kitchen", "receiver": "pvvx", "senders": {}}
+        with self.assertRaisesRegex(ValueError, "replace 'receiver' with 'decoder'"):
+            Device(MAC, config)
 
     def test_default_config_is_relative_to_entry_point(self):
         with TemporaryDirectory() as directory:
@@ -92,7 +97,7 @@ class GatewayTests(unittest.TestCase):
     def test_deduplicates_per_device_before_dispatch_and_allows_rollover(self):
         other_mac = "66:55:44:33:22:11"
         self.gateway.devices[other_mac] = Device(
-            other_mac, {"name": "office", "receiver": "pvvx", "senders": {"fast": {}}}
+            other_mac, {"name": "office", "decoder": "pvvx", "senders": {"fast": {}}}
         )
 
         def scan(handler, stop_event, addresses):
@@ -132,7 +137,7 @@ class GatewayTests(unittest.TestCase):
     def test_translator_is_selected_per_sender(self):
         config = {
             "name": "kitchen",
-            "receiver": "pvvx",
+            "decoder": "pvvx",
             "senders": {"slow": {"translator": "pvvx_d1"}, "fast": {}},
         }
         self.gateway.devices[MAC] = Device(MAC, config)
@@ -155,7 +160,7 @@ class GatewayTests(unittest.TestCase):
     def test_translators_share_one_immutable_context_per_reading(self):
         config = {
             "name": "kitchen",
-            "receiver": "pvvx",
+            "decoder": "pvvx",
             "senders": {
                 "slow": {"translator": "pvvx_d1"},
                 "fast": {"translator": "pvvx_d1"},
@@ -195,14 +200,14 @@ class GatewayTests(unittest.TestCase):
     def test_invalid_translators_fail_at_device_setup(self):
         config = {
             "name": "kitchen",
-            "receiver": "pvvx",
+            "decoder": "pvvx",
             "senders": {"fast": {"translator": "missing"}},
         }
         with self.assertRaisesRegex(ValueError, "Unknown translator"):
             Device(MAC, config)
 
         config["senders"]["fast"]["translator"] = "pvvx_d1"
-        config["receiver"] = "other"
+        config["decoder"] = "other"
         with patch.dict(plugin_manager.get_decoders(), other=Mock()):
             with self.assertRaisesRegex(ValueError, 'requires decoder "pvvx"'):
                 Device(MAC, config)
@@ -215,7 +220,7 @@ class GatewayTests(unittest.TestCase):
             other_mac,
             {
                 "name": "office",
-                "receiver": "pvvx",
+                "decoder": "pvvx",
                 "senders": {"fast": {"topic": "office", "translator": "pvvx_d1"}},
             },
         )

@@ -119,7 +119,9 @@ Note that `sudo` might be neccessary to have access to the bluetooth of your dev
 
 ## Setting up a custom decoder and sender
 
-Add a public module in `src/decoders/` and register the decoder class with `@register_decoder("name")` from `utils.plugin_manager`. The device's existing `receiver` config key selects that name. Discovery uses `check_type(field)` to recognize a BLE field. Normal operation calls `decode(field)` to return a reading with a `to_json(name)` method.
+Each device selects its decoder with a setting such as `"decoder": "pvvx"`. In older configs, rename `receiver` to `decoder` for every device.
+
+Add a public module in `src/decoders/` and register the decoder class with `@register_decoder("name")` from `utils.plugin_manager`. Discovery uses `check_type(field)` to recognize a BLE field. Normal operation calls `decode(field)` to return a reading with a `to_json(name)` method.
 
 The PVVX decoder in `src/decoders/pvvx.py` selects either the native implementation in `src/cpp/pvvx_data.cpp` or the Python fallback in `src/decoders/_pvvx_data_py.py`. Add sender plugins under `src/senders/`.
 

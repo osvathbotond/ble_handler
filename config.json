@@ -2,7 +2,7 @@
     "devices": {
         "A4:C1:38:AA:AA:AA": {
             "name": "aaaaaa",
-            "receiver": "pvvx",
+            "decoder": "pvvx",
             "senders": {
                 "mqtt": {
                     "topic": "aaaaaa"
@@ -21,7 +21,7 @@
         },
         "A4:C1:38:BB:BB:BB": {
             "name": "bbbbbb",
-            "receiver": "pvvx",
+            "decoder": "pvvx",
             "senders": {
                 "print": {},
                 "mongodb": {},
