@@ -1,7 +1,6 @@
 from pymongo import MongoClient
 
-from senders._abc import Sender
-from receivers._abc import Receiver
+from senders._abc import Batch, Sender
 from utils.plugin_manager import register_sender
 
 
@@ -15,13 +14,20 @@ class MongoDBSender(Sender):
         database = config["database"]
         collection = config["collection"]
 
-        self.client = MongoClient(f"mongodb://{username}:{password}@{address}:{port}/")
-        self.client.start_session()
+        self.client = MongoClient(
+            f"mongodb://{username}:{password}@{address}:{port}/", timeoutMS=10_000
+        )
         self.database = self.client[database]
         self.collection = self.database[collection]
 
     def teardown(self) -> None:
-        return
+        self.client.close()
 
-    def send_message(self, name: str, _: dict, receiver: Receiver) -> None:
-        self.collection.insert_one(receiver.to_json(name))
+    def send_message(self, name: str, settings: dict, payload: dict) -> None:
+        # PyMongo adds _id to each document in place.
+        self.collection.insert_one(payload.copy())
+
+    def send_batch(self, batch: Batch) -> None:
+        documents = [payload.copy() for _, _, payload in batch]
+        if documents:
+            self.collection.insert_many(documents, ordered=False)

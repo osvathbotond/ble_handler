@@ -1,9 +1,7 @@
-from influxdb_client import InfluxDBClient
-from influxdb_client import Point
+from influxdb_client import InfluxDBClient, Point
 from influxdb_client.client.write_api import SYNCHRONOUS
 
-from senders._abc import Sender
-from receivers._abc import Receiver
+from senders._abc import Batch, Sender, batch_records
 from utils.plugin_manager import register_sender
 
 
@@ -21,16 +19,16 @@ class InfluxDBSender(Sender):
         else:
             url = f"http://{address}:{port}"
 
-        self.client = InfluxDBClient(url=url, token=token, org=org)
+        self.client = InfluxDBClient(url=url, token=token, org=org, timeout=10_000)
         self.write_api = self.client.write_api(write_options=SYNCHRONOUS)
 
     def teardown(self) -> None:
-        return
+        self.client.close()
 
-    def send_message(self, name: str, settings: dict, receiver: Receiver) -> None:
+    def point(self, name: str, settings: dict, payload: dict) -> Point:
         p = Point(settings["measurement"])
 
-        for key, value in receiver.to_json(name).items():
+        for key, value in payload.items():
             match settings["typemap"][key]:
                 case "time":
                     p.time(value, "s")
@@ -43,4 +41,13 @@ class InfluxDBSender(Sender):
                         f'Invalid option in typemap for device {name}: "{other}"'
                     )
 
-        self.write_api.write(bucket=self.bucket, record=p)
+        return p
+
+    def send_message(self, name: str, settings: dict, payload: dict) -> None:
+        point = self.point(name, settings, payload)
+        self.write_api.write(bucket=self.bucket, record=point)
+
+    def send_batch(self, batch: Batch) -> None:
+        points = list(batch_records(batch, self.point))
+        if points:
+            self.write_api.write(bucket=self.bucket, record=points)

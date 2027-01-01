@@ -1,41 +1,61 @@
-from pkgutil import walk_packages
+import logging
+from collections.abc import Callable
 from importlib import import_module
+from pkgutil import walk_packages
+from typing import TypeVar
 
-import receivers
+import decoders
 import senders
-from receivers._abc import Receiver
+import translators
+from decoders._abc import Decoder, Reading
 from senders._abc import Sender
+from translators import ReadingContext, Translator
+from utils.sender_worker import SenderWorker
+
+logger = logging.getLogger(__name__)
 
 
-_RECEIVERS: dict[str, type[Receiver]] = {}
+_DECODERS: dict[str, type[Decoder]] = {}
 _SENDERS: dict[str, Sender] = {}
+_TRANSLATORS: dict[str, tuple[str, Translator]] = {}
+_WORKERS: dict[str, SenderWorker] = {}
+DecoderClass = TypeVar("DecoderClass", bound=type[Decoder])
+SenderType = TypeVar("SenderType", bound=Sender)
 
 
 # Register
-def register_receiver(name: str):
-    def decorator(cls):
-        _RECEIVERS[name] = cls
+def register_decoder(name: str) -> Callable[[DecoderClass], DecoderClass]:
+    def decorator(cls: DecoderClass) -> DecoderClass:
+        _DECODERS[name] = cls
         return cls
 
     return decorator
 
 
-def register_sender(name: str):
-    def decorator(cls):
+def register_sender(name: str) -> Callable[[type[SenderType]], type[SenderType]]:
+    def decorator(cls: type[SenderType]) -> type[SenderType]:
         _SENDERS[name] = cls()
         return cls
 
     return decorator
 
 
+def register_translator(name: str, source: str) -> Callable[[Translator], Translator]:
+    def decorator(translate: Translator) -> Translator:
+        _TRANSLATORS[name] = (source, translate)
+        return translate
+
+    return decorator
+
+
 # Get
-def get_receiver(name: str) -> type[Receiver]:
-    if name in _RECEIVERS:
-        return _RECEIVERS[name]
+def get_decoder(name: str) -> type[Decoder]:
+    if name in _DECODERS:
+        return _DECODERS[name]
     else:
-        options = ", ".join(f'"{k}"' for k in _RECEIVERS)
+        options = ", ".join(f'"{k}"' for k in _DECODERS)
         raise KeyError(
-            f'Receiver "{name}" is not available. Possible options are: {options}.'
+            f'Decoder "{name}" is not available. Possible options are: {options}.'
         )
 
 
@@ -47,8 +67,30 @@ def get_sender(name: str) -> Sender:
         raise KeyError(f'Sender "{name}" is not available. Possible options: {options}')
 
 
-def get_receivers() -> dict[str, type[Receiver]]:
-    return _RECEIVERS
+def get_translator(name: str, source: str) -> Translator:
+    if name not in _TRANSLATORS:
+        raise ValueError(f'Unknown translator "{name}"')
+    expected, translate = _TRANSLATORS[name]
+    if expected != source:
+        raise ValueError(
+            f'Translator "{name}" requires decoder "{expected}", got "{source}"'
+        )
+    return translate
+
+
+def submit_message(
+    sender_name: str,
+    settings: dict,
+    reading: Reading,
+    context: ReadingContext,
+    *,
+    translator: Translator | None = None,
+) -> None:
+    _WORKERS[sender_name].submit(settings, reading, context, translator)
+
+
+def get_decoders() -> dict[str, type[Decoder]]:
+    return _DECODERS
 
 
 def get_senders() -> dict[str, Sender]:
@@ -56,12 +98,14 @@ def get_senders() -> dict[str, Sender]:
 
 
 # Load
-def load_receivers() -> None:
-    for _, name, _ in walk_packages(receivers.__path__, f"{receivers.__name__}."):
+def load_decoders() -> None:
+    for _, name, _ in walk_packages(decoders.__path__, f"{decoders.__name__}."):
+        if name.rsplit(".", 1)[-1].startswith("_"):
+            continue
         try:
             import_module(name)
         except Exception as err:
-            print(f'Could not load module "{name}": {err!r}')
+            logger.warning("Could not load decoder module %s: %s", name, err)
 
 
 def load_senders() -> None:
@@ -69,18 +113,50 @@ def load_senders() -> None:
         try:
             import_module(name)
         except Exception as err:
-            print(f'Could not load module "{name}": {err!r}')
+            logger.warning("Could not load sender module %s: %s", name, err)
+
+
+def load_translators() -> None:
+    for _, name, _ in walk_packages(translators.__path__, f"{translators.__name__}."):
+        try:
+            import_module(name)
+        except Exception as err:
+            logger.warning("Could not load translator module %s: %s", name, err)
 
 
 # Setup
 def setup_senders(config: dict) -> None:
-    for sender_name, sender in _SENDERS.items():
-        if hasattr(sender, "setup") and sender_name in config:
-            sender.setup(config[sender_name])
+    if _WORKERS:
+        raise RuntimeError("Senders are already running")
+
+    try:
+        for sender_name, sender in _SENDERS.items():
+            if sender_name not in config:
+                continue
+
+            options = config[sender_name].copy()
+            worker = SenderWorker(sender_name, sender, batch=options.pop("batch", None))
+            sender.setup(options)
+            try:
+                worker.start()
+            except BaseException:
+                sender.teardown()
+                raise
+            _WORKERS[sender_name] = worker
+            logger.info("Started sender %s", sender_name)
+    except BaseException:
+        teardown_senders()
+        raise
 
 
 # Teardown
 def teardown_senders() -> None:
-    for _, sender in _SENDERS.items():
-        if hasattr(sender, "teardown"):
-            sender.teardown()
+    for name, worker in _WORKERS.items():
+        worker.stop()
+        try:
+            worker.sender.teardown()
+        except Exception:
+            logger.exception("Failed to shut down sender %s", name)
+        else:
+            logger.info("Stopped sender %s", name)
+    _WORKERS.clear()

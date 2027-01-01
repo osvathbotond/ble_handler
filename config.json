@@ -2,7 +2,7 @@
     "devices": {
         "A4:C1:38:AA:AA:AA": {
             "name": "aaaaaa",
-            "receiver": "pvvx",
+            "decoder": "pvvx",
             "senders": {
                 "mqtt": {
                     "topic": "aaaaaa"
@@ -11,9 +11,12 @@
                     "measurement": "my_temp_measurement",
                     "typemap": {
                         "name": "tag",
-                        "temperature": "field",
-                        "humidity": "field",
-                        "battery": "field",
+                        "temperature_centi": "field",
+                        "humidity_centi": "field",
+                        "battery_percent": "field",
+                        "battery_mv": "field",
+                        "counter": "field",
+                        "flags": "field",
                         "timestamp": "time"
                     }
                 }
@@ -21,9 +24,9 @@
         },
         "A4:C1:38:BB:BB:BB": {
             "name": "bbbbbb",
-            "receiver": "pvvx",
+            "decoder": "pvvx",
             "senders": {
-                "print": {},
+                "print": {"translator": "pvvx_minimal"},
                 "mongodb": {},
                 "file": {
                     "filename": "./bbbbbb.json"

@@ -1,4 +1,4 @@
-The purpose of this program is to catch BLE-advertised data from Xiaomi Mi Temperature and Humidity Monitor 2 devices with [pvxx's firmware](https://github.com/pvvx/ATC_MiThermometer) and send out the measured data as mqtt messages and/or insert them into databases. However, it is created with modularity in mind, as it has a plugin system for both the receivers (i.e. the binary message to data converters) and the senders (i.e. the data "broadcasters").
+This gateway reads BLE advertisements from Xiaomi Mi Temperature and Humidity Monitor 2 devices running [PVVX firmware](https://github.com/pvvx/ATC_MiThermometer). Decoder plugins turn packets into readings. Optional translators adapt those readings for sender plugins such as MQTT, HTTP, and databases.
 
 # How to use
 ## Installing the dependencies
@@ -9,8 +9,26 @@ The program requires `python3` with `pip`, `libbluetooth-dev` fir the bluetooth 
 
 Finally, the `build.sh` can build the optional c++ python binding(s).
 
+## Running the tests
+
+From the repository root, run the standard library test suite. It uses simulated BLE packets and senders, so it needs no Bluetooth adapter or external services.
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
+
+The suite always exercises the Python decoder. With `pybind11` installed, build the C++ extension and rerun the suite to exercise both decoders.
+
+```bash
+./build.sh
+```
+
 ## Docker container (optional)
-Optionally, you can build the Docker container by running
+The Docker image uses Python 3.13 on Debian Bookworm slim. The build stage compiles PyBluez and the C++ decoder for the target architecture. The runtime stage contains the app, Python packages, and shared libraries.
+
+On a Raspberry Pi 4, 5, or Zero 2 W, build on the device to match its OS architecture automatically. Use `linux/arm64` for a 64-bit OS or `linux/arm/v7` for a 32-bit ARMv7 OS when cross-building with Docker Buildx.
+
+Build the image from the repository root.
 ```
 docker build -t ble_handler .
 ```
@@ -21,10 +39,10 @@ docker run --rm -ti --net=host ble_handler:latest bash
 
 Note that `sudo` might be neccessary (for both `docker build` and `docker run`) to have access to the bluetooth of your device.
 
-## Getting the devices' MAC address and receiver type
-Both from the container or your machine, you can discover the visible devices and their type (provided that there is a receiver for them) with the `main.py`. It can be run in discovery mode with
+## Getting the devices' MAC address and decoder type
+Run discovery from the repository root or from `/app` in the container.
 ```
-python3 main.py -d
+python3 src/main.py -d
 ```
 
 Note that `sudo` might be neccessary to have access to the bluetooth of your device.
@@ -32,14 +50,88 @@ Note that `sudo` might be neccessary to have access to the bluetooth of your dev
 ## Setting up the `config.json`
 There are two parts of the `config.json` file: `devices` and `senders`. In the `senders` section, you need to set up all of the senders you want to use. In the `devices` section, you need to set up all of your devices. Note that you can different senders for each device.
 
-## Running the program
-Both from the container or your machine, you can start the program by running
+## Batching
+
+By default, each sender delivers readings immediately. To enable batching, add a `batch` object to that sender in the top-level `senders` section. This example batches HTTP readings from all devices while print stays immediate.
+
+```json
+{
+  "senders": {
+    "print": {},
+    "http": {
+      "url": "https://example.com/measurements",
+      "token_env": "BLE_HTTP_TOKEN",
+      "batch": {
+        "size": 10,
+        "timeout_seconds": 30
+      }
+    }
+  }
+}
 ```
-python3 main.py
+
+The worker sends a batch when it reaches `size` or when `timeout_seconds` elapses from the first reading, whichever comes first. It also flushes a partial batch on clean shutdown. The defaults are 10 readings and 30 seconds. Use a positive integer size and a positive timeout in seconds.
+
+Each worker retries failed deliveries in order, waiting 1, 2, 4, 8, 16, 32 and then 60 seconds between attempts. New readings can fill the 1,000-slot memory queue during retries. Once full, the worker drops new arrivals. Shutdown interrupts retry waits and attempts to flush queued readings. Failed deliveries during shutdown are lost. Retrying a partially delivered batch can duplicate records.
+
+Each batch entry contains the device name, its sender settings, and the payload dictionary. HTTP posts one JSON array, MongoDB uses `insert_many()`, and InfluxDB submits a list of points in one write call. The file sender groups readings by filename and writes one block of newline-delimited JSON per file.
+
+For senders using the default `send_batch(batch)`, the worker calls `send_message()` for each entry and retries failed readings individually. MQTT uses this behavior to preserve individual messages and topics. Print also uses it to keep one reading per line. If you enable batching for a sender that uses this default, the gateway warns at startup that it will buffer readings and send them individually.
+
+## HTTP sender
+
+The `http` sender posts one JSON object per reading by default. With batching enabled, it posts a JSON array, even for a single reading. Configure the endpoint to accept arrays before enabling batching. Copy `config.http.json` and replace the example URL with your endpoint. The example prints readings locally and sends the integer fields for a Cloudflare Worker that writes to D1. The Worker should resolve `mac_address` to `sensor_id` and treat a repeated measurement `id` as a successful delivery.
+
+The top-level sender settings apply to all devices. Set `token_env` to the name of an environment variable containing a bearer token. This requires HTTPS. Omit `token_env` for an endpoint without authentication.
+
+Each device can select an optional `translator` for each sender. Without one, the sender uses the reading's normal JSON. The example uses `pvvx_d1` for HTTP and leaves the print output in the usual format. Replace older HTTP `fields` settings with a named translator.
+
+PVVX sends raw integers by default. For example, 26.08 °C and 49.98% appear as `temperature_centi: 2608` and `humidity_centi: 4998`. The other fields are `name`, `timestamp`, `battery_percent`, `battery_mv`, `counter`, and `flags`. Remove the old `pvvx_raw` translator setting to use this format.
+
+Set `"translator": "pvvx_minimal"` in a device's sender settings for the original five fields. This format uses `temperature` in °C, `humidity` in percent, `battery` in percent, `name`, and `timestamp`. The print examples use this translator.
+
+To add a translator, put a Python module in `src/translators/` and register a function with `@register_translator("name", source="pvvx")` from `utils.plugin_manager`. The function takes `(reading, context)` and returns the complete JSON-compatible dictionary. The gateway checks the source decoder at startup and calls the translator once per reading in the sender worker, before any retries.
+
+The immutable `ReadingContext` from `translators` contains the configured device's `mac` and `name` and the reading's `measurement_id`. The gateway generates this UUID once per accepted reading and shares the context across senders.
+
+The `pvvx_d1` translator returns the five measurement fields plus `mac_address` and `id` from the context. Remove the old `include_metadata` setting and select just `"translator": "pvvx_d1"` for the complete D1 record, as in `config.http.json`.
+
+The default timeout is five seconds. Network failures and HTTP 408, 429 and 5xx responses trigger up to two retries with the same JSON body. Set `retries` from 0 to 5. Any 2xx response confirms delivery. After these attempts fail, the worker retries the same payload. Other HTTP statuses and invalid JSON payloads are permanent failures.
+
+With `BLE_HTTP_TOKEN` exported in your shell, run the configured sender locally.
+
+```bash
+python3 src/main.py -c config.http.json
+```
+
+In Docker, pass the environment variable by name and mount the config.
+
+```bash
+docker run --rm --net=host -e BLE_HTTP_TOKEN -v "$PWD/config.http.json:/app/config.json:ro" ble_handler
+```
+
+## Running the program
+Start the gateway from the repository root or from `/app` in the container.
+```
+python3 src/main.py
+```
+
+By default, the gateway reads `config.json` one directory above `src/`, regardless of the current working directory. Use `-c` to select another file.
+
+```bash
+python3 src/main.py -c config.json
 ```
 Note that `sudo` might be neccessary to have access to the bluetooth of your device.
 
-## Setting up a custom receiver and sender
+## Setting up a custom decoder and sender
 
-You can create your own receiver and sender by creating the python code similar to the existing ones in the appropriate folder. `receivers/pvvx_data.py` and `cpp/pvvx_data.cpp` provides an example of how to setup a c++ python binding as well.
+Each device selects its decoder with a setting such as `"decoder": "pvvx"`. In older configs, rename `receiver` to `decoder` for every device.
+
+Add a public module in `src/decoders/` and register the decoder class with `@register_decoder("name")` from `utils.plugin_manager`. Discovery uses `check_type(field)` to recognize a BLE field. Normal operation calls `decode(field)` to return a reading with a `to_json(name)` method.
+
+Decoders can define an optional static method `dedup_key(reading)` that returns a hashable measurement key. Each device skips consecutive readings with the same key. Returning `None` forwards the reading and resets the comparison. A decoder without this method forwards every reading.
+
+The PVVX decoder in `src/decoders/pvvx.py` uses the measurement counter as its key for both the native implementation in `src/cpp/pvvx_data.cpp` and the Python fallback in `src/decoders/_pvvx_data_py.py`.
+
+Add sender plugins under `src/senders/`. The worker builds the payload once using the configured translator or `reading.to_json(context.name)`. Implement `send_message(name, settings, payload)` with a dictionary as the third argument. For bulk delivery, `send_batch(batch)` receives a list of those same triples. Raise an exception to trigger retries or `PermanentDeliveryError` from `senders._abc` to skip an undeliverable payload.
 
