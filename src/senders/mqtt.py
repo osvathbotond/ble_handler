@@ -1,4 +1,5 @@
 import json
+
 import paho.mqtt.client as mqtt
 
 from senders._abc import Sender

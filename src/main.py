@@ -1,20 +1,20 @@
 import logging
-from signal import SIGINT, SIGTERM, signal
-from threading import Thread
-from threading import Event
-from pathlib import Path
 from argparse import ArgumentParser
+from pathlib import Path
+from signal import SIGINT, SIGTERM, signal
+from threading import Event, Thread
 
-from utils.plugin_manager import load_senders
-from utils.plugin_manager import load_decoders
-from utils.plugin_manager import load_translators
-from utils.plugin_manager import setup_senders
-from utils.plugin_manager import teardown_senders
-from utils.plugin_manager import get_decoders
-from utils.config_manager import Config
-from utils.bluetooth_utils import advertising_fields, scan
 from decoders._abc import Decoder
-
+from utils.bluetooth_utils import advertising_fields, scan
+from utils.config_manager import Config
+from utils.plugin_manager import (
+    get_decoders,
+    load_decoders,
+    load_senders,
+    load_translators,
+    setup_senders,
+    teardown_senders,
+)
 
 logger = logging.getLogger(__name__)
 

@@ -10,7 +10,6 @@ from urllib.parse import urlsplit
 from senders._abc import Batch, PermanentDeliveryError, Sender
 from utils.plugin_manager import register_sender
 
-
 logger = logging.getLogger(__name__)
 
 
@@ -50,7 +49,9 @@ class HttpSender(Sender):
         self.headers = {}
 
     def post(self, body: bytes) -> int:
-        with closing(self.connection(self.host, self.port, timeout=self.timeout)) as connection:
+        with closing(
+            self.connection(self.host, self.port, timeout=self.timeout)
+        ) as connection:
             connection.request("POST", self.path, body, self.headers)
             with connection.getresponse() as response:
                 return response.status
@@ -79,9 +80,13 @@ class HttpSender(Sender):
                     return
                 retryable = status in (408, 429) or 500 <= status < 600
                 if not retryable:
-                    raise PermanentDeliveryError(f"HTTP sender received status {status}")
+                    raise PermanentDeliveryError(
+                        f"HTTP sender received status {status}"
+                    )
                 if attempt == self.retries:
                     raise RuntimeError(f"HTTP sender received status {status}")
 
-            logger.warning("Retrying HTTP for %s (attempt %d)", description, attempt + 2)
+            logger.warning(
+                "Retrying HTTP for %s (attempt %d)", description, attempt + 2
+            )
             sleep(2**attempt)

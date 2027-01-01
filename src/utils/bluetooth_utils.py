@@ -1,12 +1,11 @@
 """Passive BLE scanning on Linux using legacy HCI advertising reports."""
 
+import logging
 from collections.abc import Callable, Collection, Iterator
 from contextlib import closing
-import logging
 from select import select
 from struct import Struct, pack
 from threading import Event
-
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +92,9 @@ def scan(
                     continue
 
                 # Three header bytes plus up to 255 bytes of event parameters.
-                for mac, event_type, data, rssi in parse_advertising_reports(sock.recv(258)):
+                for mac, event_type, data, rssi in parse_advertising_reports(
+                    sock.recv(258)
+                ):
                     if mac_addr is not None and mac not in mac_addr:
                         continue
                     logger.debug("Advertisement from %s, RSSI %d dBm", mac, rssi)

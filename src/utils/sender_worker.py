@@ -7,7 +7,6 @@ from decoders._abc import Reading
 from senders._abc import Batch, PermanentDeliveryError, Sender
 from translators import ReadingContext, Translator
 
-
 logger = logging.getLogger(__name__)
 
 
@@ -36,12 +35,16 @@ class SenderWorker:
                 type(self.batch_timeout) not in (int, float)
                 or not 0 < self.batch_timeout <= TIMEOUT_MAX
             ):
-                raise ValueError(f"{name} batch timeout_seconds must be positive and finite")
+                raise ValueError(
+                    f"{name} batch timeout_seconds must be positive and finite"
+                )
         self.queue: Queue[
             tuple[dict, Reading, ReadingContext, Translator | None] | None
         ] = Queue(maxsize=1000)
         self.stopping = Event()
-        self.individual_batch = getattr(type(sender), "send_batch", None) is Sender.send_batch
+        self.individual_batch = (
+            getattr(type(sender), "send_batch", None) is Sender.send_batch
+        )
         self.thread = Thread(target=self.run, name=f"sender-{name}")
 
     def start(self) -> None:
@@ -80,10 +83,14 @@ class SenderWorker:
             except Exception:
                 logger.exception(
                     "%s failed to send %d readings, retrying in %ds",
-                    self.name, len(batch), delay,
+                    self.name,
+                    len(batch),
+                    delay,
                 )
                 if self.stopping.wait(delay):
-                    logger.warning("%s dropped %d readings on shutdown", self.name, len(batch))
+                    logger.warning(
+                        "%s dropped %d readings on shutdown", self.name, len(batch)
+                    )
                     return
                 delay = min(delay * 2, 60)
 

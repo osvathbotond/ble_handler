@@ -3,13 +3,9 @@ from collections.abc import Callable, Hashable
 from functools import partial
 from uuid import uuid4
 
-from utils.plugin_manager import get_sender
-from utils.plugin_manager import submit_message
-from utils.plugin_manager import get_decoder
-from utils.plugin_manager import get_translator
 from decoders._abc import Decoder, Reading
 from translators import ReadingContext
-
+from utils.plugin_manager import get_decoder, get_sender, get_translator, submit_message
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +46,8 @@ class Device:
                 return
             self._last_key = key
 
-        context = ReadingContext(mac=self.mac, name=self.name, measurement_id=str(uuid4()))
+        context = ReadingContext(
+            mac=self.mac, name=self.name, measurement_id=str(uuid4())
+        )
         for sender in self.senders:
             sender(reading, context)

@@ -1,6 +1,6 @@
-from pkgutil import walk_packages
-from importlib import import_module
 import logging
+from importlib import import_module
+from pkgutil import walk_packages
 
 import decoders
 import senders
@@ -9,7 +9,6 @@ from decoders._abc import Decoder, Reading
 from senders._abc import Sender
 from translators import ReadingContext, Translator
 from utils.sender_worker import SenderWorker
-
 
 logger = logging.getLogger(__name__)
 

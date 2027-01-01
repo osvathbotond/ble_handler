@@ -1,5 +1,4 @@
-from influxdb_client import InfluxDBClient
-from influxdb_client import Point
+from influxdb_client import InfluxDBClient, Point
 from influxdb_client.client.write_api import SYNCHRONOUS
 
 from senders._abc import Batch, Sender, batch_records
