@@ -1,6 +1,6 @@
 import logging
+from collections.abc import Callable, Hashable
 from functools import partial
-from typing import Callable
 from uuid import uuid4
 
 from utils.plugin_manager import get_sender
@@ -24,7 +24,10 @@ class Device:
             raise ValueError(f"Device {mac} requires a 'decoder'")
         self.decoder_name: str = config["decoder"]
         self.decoder: type[Decoder] = get_decoder(self.decoder_name)
-        self._last_counter: int | None = None
+        self._dedup_key: Callable[[Reading], Hashable | None] | None = getattr(
+            self.decoder, "dedup_key", None
+        )
+        self._last_key: Hashable | None = None
         self.sender_configs: dict = config["senders"]
 
         self.senders: list[Callable[[Reading, ReadingContext], None]] = []
@@ -40,12 +43,13 @@ class Device:
             )
 
     def dispatch(self, reading: Reading) -> None:
-        counter = getattr(reading, "counter", None)
-        if counter is not None and counter == self._last_counter:
-            logger.debug("Skipping duplicate from %s (counter %d)", self.mac, counter)
-            return
+        if self._dedup_key is not None:
+            key = self._dedup_key(reading)
+            if key is not None and key == self._last_key:
+                logger.debug("Skipping duplicate from %s (key %r)", self.mac, key)
+                return
+            self._last_key = key
 
-        self._last_counter = counter
         context = ReadingContext(mac=self.mac, name=self.name, measurement_id=str(uuid4()))
         for sender in self.senders:
             sender(reading, context)

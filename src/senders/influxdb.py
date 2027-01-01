@@ -2,7 +2,6 @@ from influxdb_client import InfluxDBClient
 from influxdb_client import Point
 from influxdb_client.client.write_api import SYNCHRONOUS
 
-from decoders._abc import Reading
 from senders._abc import Batch, Sender, batch_records
 from utils.plugin_manager import register_sender
 
@@ -27,10 +26,10 @@ class InfluxDBSender(Sender):
     def teardown(self) -> None:
         self.client.close()
 
-    def point(self, name: str, settings: dict, reading: Reading) -> Point:
+    def point(self, name: str, settings: dict, payload: dict) -> Point:
         p = Point(settings["measurement"])
 
-        for key, value in reading.to_json(name).items():
+        for key, value in payload.items():
             match settings["typemap"][key]:
                 case "time":
                     p.time(value, "s")
@@ -45,8 +44,8 @@ class InfluxDBSender(Sender):
 
         return p
 
-    def send_message(self, name: str, settings: dict, reading: Reading) -> None:
-        point = self.point(name, settings, reading)
+    def send_message(self, name: str, settings: dict, payload: dict) -> None:
+        point = self.point(name, settings, payload)
         self.write_api.write(bucket=self.bucket, record=point)
 
     def send_batch(self, batch: Batch) -> None:

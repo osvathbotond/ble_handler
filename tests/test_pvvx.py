@@ -27,6 +27,7 @@ class DecoderCases:
         self.assertEqual(reading.battery_mv, 3000)
         self.assertEqual(reading.battery_level, 100)
         self.assertEqual(reading.counter, 254)
+        self.assertEqual(pvvx.PVVXDecoder.dedup_key(reading), 254)
         self.assertEqual(reading.flags, 0x81)
         self.assertEqual(
             reading.to_json("kitchen"),

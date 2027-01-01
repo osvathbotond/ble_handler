@@ -7,14 +7,26 @@ from unittest.mock import Mock, patch
 from senders.file import FileSender
 from senders.print import PrintSender
 from translators import ReadingContext
-from utils.sender_worker import SenderWorker
+from utils.sender_worker import SenderWorker, build_payload
 
 
 class BatchingTests(unittest.TestCase):
     def setUp(self):
         self.sender = Mock()
         self.reading = Mock()
+        self.reading.to_json.return_value = {"temperature": 21.5}
         self.context = ReadingContext(mac="sensor", name="kitchen", measurement_id="id")
+
+    def test_build_payload_uses_only_the_selected_formatter(self):
+        translator = Mock(return_value={"temperature_centi": 2150})
+        self.assertEqual(
+            build_payload(self.reading, self.context, translator),
+            {"temperature_centi": 2150},
+        )
+        translator.assert_called_once_with(self.reading, self.context)
+        self.reading.to_json.assert_not_called()
+        self.assertEqual(build_payload(self.reading, self.context), {"temperature": 21.5})
+        self.reading.to_json.assert_called_once_with("kitchen")
 
     def test_timeout_flushes_while_idle(self):
         delivered = Event()
@@ -26,7 +38,10 @@ class BatchingTests(unittest.TestCase):
             self.assertTrue(delivered.wait(2))
         finally:
             worker.stop()
-        self.sender.send_batch.assert_called_once_with([("kitchen", {}, self.reading)])
+        self.sender.send_batch.assert_called_once_with(
+            [("kitchen", {}, {"temperature": 21.5})]
+        )
+        self.reading.to_json.assert_called_once_with("kitchen")
 
     def test_startup_warns_only_for_batched_fallback_senders(self):
         fallback = SenderWorker("print", PrintSender(), batch={})
@@ -57,7 +72,7 @@ class BatchingTests(unittest.TestCase):
 
     def test_default_batch_continues_after_one_failed_send(self):
         sender = PrintSender()
-        batch = [("kitchen", {}, self.reading), ("office", {}, self.reading)]
+        batch = [("kitchen", {}, {"name": "kitchen"}), ("office", {}, {"name": "office"})]
         send = patch.object(sender, "send_message", side_effect=[OSError("failed"), None])
         with (
             send as deliver,
@@ -82,21 +97,15 @@ class BatchingTests(unittest.TestCase):
 
 
 class BulkSenderTests(unittest.TestCase):
-    def setUp(self):
-        self.reading = Mock()
-        self.reading.to_json.side_effect = lambda name: {
-            "name": name, "timestamp": 123, "temperature": 21.5
-        }
-
     def test_file_writes_one_block_per_filename_in_arrival_order(self):
         sender = FileSender()
         sender.setup({})
         first, second = Mock(), Mock()
         sender.files = {"a.json": first, "b.json": second}
         sender.send_batch([
-            ("kitchen", {"filename": "a.json"}, self.reading),
-            ("office", {"filename": "b.json"}, self.reading),
-            ("hall", {"filename": "a.json"}, self.reading),
+            ("kitchen", {"filename": "a.json"}, {"name": "kitchen"}),
+            ("office", {"filename": "b.json"}, {"name": "office"}),
+            ("hall", {"filename": "a.json"}, {"name": "hall"}),
         ])
         for file, names in [(first, ["kitchen", "hall"]), (second, ["office"])]:
             file.write.assert_called_once()
@@ -111,9 +120,7 @@ class BulkSenderTests(unittest.TestCase):
         sender = MongoDBSender()
         sender.collection = Mock()
         shared = {"temperature": 21.5}
-        self.reading.to_json.side_effect = None
-        self.reading.to_json.return_value = shared
-        sender.send_batch([("kitchen", {}, self.reading), ("office", {}, self.reading)])
+        sender.send_batch([("kitchen", {}, shared), ("office", {}, shared)])
         sender.collection.insert_many.assert_called_once_with([shared, shared], ordered=False)
         documents = sender.collection.insert_many.call_args.args[0]
         self.assertIsNot(documents[0], documents[1])
@@ -127,11 +134,13 @@ class BulkSenderTests(unittest.TestCase):
         sender.write_api = Mock()
         sender.bucket = "sensors"
         typemap = {"name": "tag", "timestamp": "time", "temperature": "field"}
+        kitchen = {"name": "kitchen", "timestamp": 123, "temperature": 21.5}
+        garden = {**kitchen, "name": "garden"}
         with self.assertLogs("senders._abc", "ERROR"):
             sender.send_batch([
-                ("kitchen", {"measurement": "inside", "typemap": typemap}, self.reading),
-                ("invalid", {}, self.reading),
-                ("garden", {"measurement": "outside", "typemap": typemap}, self.reading),
+                ("kitchen", {"measurement": "inside", "typemap": typemap}, kitchen),
+                ("invalid", {}, kitchen),
+                ("garden", {"measurement": "outside", "typemap": typemap}, garden),
             ])
         sender.write_api.write.assert_called_once()
         args = sender.write_api.write.call_args.kwargs

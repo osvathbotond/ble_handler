@@ -18,7 +18,11 @@ MAC = "06:05:04:03:02:01"
 
 
 def packet_with_counter(counter: int) -> bytes:
-    return PACKET[:-2] + bytes([counter, PACKET[-1]])
+    # Make the sequence observable in the default payload, which omits the counter.
+    packet = bytearray(PACKET)
+    packet[10:12] = (counter * 100).to_bytes(2, "little")
+    packet[17] = counter
+    return bytes(packet)
 
 
 class GatewayTests(unittest.TestCase):
@@ -86,11 +90,11 @@ class GatewayTests(unittest.TestCase):
         with patch("main.scan", scan):
             self.assertEqual(self.gateway.main(), 0)
         self.assertEqual(self.fast.send_message.call_count, 3)
-        for call in self.fast.send_message.call_args_list:
-            name, settings, reading = call.args
+        for call, temperature in zip(self.fast.send_message.call_args_list, [-12.34, 255, 0]):
+            name, settings, payload = call.args
             self.assertEqual(name, "kitchen")
             self.assertEqual(settings, {"topic": "temperatures"})
-            self.assertEqual(reading.temperature, -1234)
+            self.assertEqual(payload["temperature"], temperature)
         self.slow.teardown.assert_called_once()
         self.fast.teardown.assert_called_once()
 
@@ -109,7 +113,7 @@ class GatewayTests(unittest.TestCase):
             self.gateway.main()
 
         received = [
-            (call.args[0], call.args[2].counter)
+            (call.args[0], call.args[2]["temperature"])
             for call in self.fast.send_message.call_args_list
         ]
         self.assertEqual(
@@ -125,14 +129,44 @@ class GatewayTests(unittest.TestCase):
         )
         self.assertEqual(self.slow.send_message.call_count, 3)
 
-    def test_readings_without_counters_are_always_forwarded(self):
-        device = self.gateway.devices[MAC]
+    def test_decoder_without_dedup_key_forwards_every_reading(self):
+        config = {"name": "kitchen", "decoder": "other", "senders": {}}
+        decoder = Mock(spec=["check_type", "decode"])
+        with patch.dict(plugin_manager.get_decoders(), other=decoder):
+            device = Device(MAC, config)
         sender = Mock()
         device.senders = [sender]
-        reading = Mock(spec=["to_json"])
+        reading = Mock(counter=42)
         device.dispatch(reading)
         device.dispatch(reading)
         self.assertEqual(sender.call_count, 2)
+
+    def test_tuple_keys_and_none_are_handled_per_reading(self):
+        config = {"name": "kitchen", "decoder": "other", "senders": {}}
+        decoder = Mock()
+        decoder.dedup_key.side_effect = [(1, 0), (1, 0), (1, 1), None, None, (1, 1)]
+        with patch.dict(plugin_manager.get_decoders(), other=decoder):
+            device = Device(MAC, config)
+        sender = Mock()
+        device.senders = [sender]
+        readings = [Mock(spec=["to_json"]) for _ in range(6)]
+        for reading in readings:
+            device.dispatch(reading)
+        forwarded = [call.args[0] for call in sender.call_args_list]
+        self.assertEqual(forwarded, [readings[i] for i in (0, 2, 3, 4, 5)])
+
+    def test_pvvx_accepts_unchanged_measurements_with_new_counters(self):
+        def scan(handler, stop_event, addresses):
+            for counter in (254, 254, 255):
+                packet = PACKET[:-2] + bytes([counter, PACKET[-1]])
+                handler(MAC, 3, packet, -40)
+
+        with patch("main.scan", scan):
+            self.gateway.main()
+        temperatures = [
+            call.args[2]["temperature"] for call in self.fast.send_message.call_args_list
+        ]
+        self.assertEqual(temperatures, [-12.34, -12.34])
 
     def test_translator_is_selected_per_sender(self):
         config = {
@@ -147,15 +181,14 @@ class GatewayTests(unittest.TestCase):
 
         with patch("main.scan", scan):
             self.gateway.main()
-        _, settings, translated = self.slow.send_message.call_args.args
+        _, settings, data = self.slow.send_message.call_args.args
         self.assertEqual(settings, {})
-        data = translated.to_json("kitchen")
         self.assertEqual(data["temperature_centi"], -1234)
         self.assertEqual(data["mac_address"], MAC)
         self.assertIn("id", data)
         original = self.fast.send_message.call_args.args[2]
-        self.assertEqual(original.to_json("kitchen")["temperature"], -12.34)
-        self.assertNotIn("id", original.to_json("kitchen"))
+        self.assertEqual(original["temperature"], -12.34)
+        self.assertNotIn("id", original)
 
     def test_translators_share_one_immutable_context_per_reading(self):
         config = {
@@ -193,7 +226,7 @@ class GatewayTests(unittest.TestCase):
         with self.assertRaises(FrozenInstanceError):
             context.name = "changed"
         for sender in (self.slow, self.fast):
-            data = sender.send_message.call_args.args[2].to_json("kitchen")
+            data = sender.send_message.call_args.args[2]
             self.assertEqual(data["mac_address"], MAC)
             self.assertEqual(data["id"], "test-id")
 
@@ -240,23 +273,23 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(len(last), 1)
         self.assertEqual(first[0][:2], ("kitchen", {"topic": "temperatures"}))
         self.assertEqual(first[1][:2], ("office", {"topic": "office"}))
-        self.assertEqual(first[1][2].to_json("office")["mac_address"], other_mac)
-        self.assertEqual(last[0][2].counter, 255)
+        self.assertEqual(first[1][2]["mac_address"], other_mac)
+        self.assertEqual(last[0][2]["temperature"], 255)
         self.assertEqual(self.slow.send_message.call_count, 2)
 
     def test_slow_sender_drops_only_its_newest_reading(self):
         blocked, release, delivered = Event(), Event(), Event()
         first_batch = Event()
 
-        def slow(name, settings, reading):
-            if reading.counter == 0:
+        def slow(name, settings, payload):
+            if payload["temperature"] == 0:
                 blocked.set()
                 release.wait(5)
 
-        def fast(name, settings, reading):
-            if reading.counter == 50:
+        def fast(name, settings, payload):
+            if payload["temperature"] == 50:
                 first_batch.set()
-            if reading.counter == 101:
+            if payload["temperature"] == 101:
                 delivered.set()
 
         def scan(handler, stop_event, addresses):
@@ -279,10 +312,10 @@ class GatewayTests(unittest.TestCase):
                 self.gateway.main()
         self.assertIn("slow queue full", logs.output[0])
         self.assertEqual(self.fast.send_message.call_count, 102)
-        counters = [
-            call.args[2].counter for call in self.slow.send_message.call_args_list
+        temperatures = [
+            call.args[2]["temperature"] for call in self.slow.send_message.call_args_list
         ]
-        self.assertEqual(counters, list(range(101)))
+        self.assertEqual(temperatures, list(range(101)))
 
     def test_sender_failures_are_logged_and_cleanup_continues(self):
         self.slow.send_message.side_effect = [OSError("write failed"), None]

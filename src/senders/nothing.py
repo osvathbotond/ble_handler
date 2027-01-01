@@ -1,4 +1,3 @@
-from decoders._abc import Reading
 from senders._abc import Sender
 from utils.plugin_manager import register_sender
 
@@ -11,5 +10,5 @@ class NothingSender(Sender):
     def teardown(self) -> None:
         return
 
-    def send_message(self, _1: str, _2: dict, _3: Reading) -> None:
+    def send_message(self, _1: str, _2: dict, _3: dict) -> None:
         return

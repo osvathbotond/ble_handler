@@ -1,7 +1,6 @@
 import json
 import paho.mqtt.client as mqtt
 
-from decoders._abc import Reading
 from senders._abc import Sender
 from utils.plugin_manager import register_sender
 
@@ -26,7 +25,7 @@ class MqttSender(Sender):
         finally:
             self.client.loop_stop()
 
-    def send_message(self, name: str, settings: dict, reading: Reading) -> None:
-        result = self.client.publish(settings["topic"], json.dumps(reading.to_json(name)))
+    def send_message(self, name: str, settings: dict, payload: dict) -> None:
+        result = self.client.publish(settings["topic"], json.dumps(payload))
         if result.rc != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError(mqtt.error_string(result.rc))

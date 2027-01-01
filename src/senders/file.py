@@ -2,7 +2,6 @@ import json
 import logging
 from collections import defaultdict
 
-from decoders._abc import Reading
 from senders._abc import Batch, Sender, batch_records
 from utils.plugin_manager import register_sender
 
@@ -24,11 +23,11 @@ class FileSender(Sender):
             self.files[fn] = open(fn, "a")
         self.files[fn].write(text)
 
-    def line(self, name: str, settings: dict, reading: Reading) -> tuple[str, str]:
-        return settings["filename"], f"{json.dumps(reading.to_json(name))}\n"
+    def line(self, name: str, settings: dict, payload: dict) -> tuple[str, str]:
+        return settings["filename"], f"{json.dumps(payload)}\n"
 
-    def send_message(self, name: str, settings: dict, reading: Reading) -> None:
-        self.write(*self.line(name, settings, reading))
+    def send_message(self, name: str, settings: dict, payload: dict) -> None:
+        self.write(*self.line(name, settings, payload))
 
     def send_batch(self, batch: Batch) -> None:
         lines: dict[str, list[str]] = defaultdict(list)

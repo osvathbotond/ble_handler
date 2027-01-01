@@ -72,7 +72,7 @@ By default, each sender delivers readings immediately. To enable batching, add a
 
 The worker sends a batch when it reaches `size` or when `timeout_seconds` elapses from the first reading, whichever comes first. It also flushes a partial batch on clean shutdown. The defaults are 10 readings and 30 seconds. Use a positive integer size and a positive timeout in seconds.
 
-Each batch entry contains the device name, its sender settings, and the reading after any translation. HTTP posts one JSON array, MongoDB uses `insert_many()`, and InfluxDB submits a list of points in one write call. The file sender groups readings by filename and writes one block of newline-delimited JSON per file.
+Each batch entry contains the device name, its sender settings, and the payload dictionary. HTTP posts one JSON array, MongoDB uses `insert_many()`, and InfluxDB submits a list of points in one write call. The file sender groups readings by filename and writes one block of newline-delimited JSON per file.
 
 The default `send_batch(batch)` calls `send_message()` for each entry and logs failures individually. MQTT uses this behavior to preserve individual messages and topics. Print also uses it to keep one reading per line. If you enable batching for a sender that uses this default, the gateway warns at startup that it will buffer readings and send them individually.
 
@@ -123,5 +123,9 @@ Each device selects its decoder with a setting such as `"decoder": "pvvx"`. In o
 
 Add a public module in `src/decoders/` and register the decoder class with `@register_decoder("name")` from `utils.plugin_manager`. Discovery uses `check_type(field)` to recognize a BLE field. Normal operation calls `decode(field)` to return a reading with a `to_json(name)` method.
 
-The PVVX decoder in `src/decoders/pvvx.py` selects either the native implementation in `src/cpp/pvvx_data.cpp` or the Python fallback in `src/decoders/_pvvx_data_py.py`. Add sender plugins under `src/senders/`.
+Decoders can define an optional static method `dedup_key(reading)` that returns a hashable measurement key. Each device skips consecutive readings with the same key. Returning `None` forwards the reading and resets the comparison. A decoder without this method forwards every reading.
+
+The PVVX decoder in `src/decoders/pvvx.py` uses the measurement counter as its key for both the native implementation in `src/cpp/pvvx_data.cpp` and the Python fallback in `src/decoders/_pvvx_data_py.py`.
+
+Add sender plugins under `src/senders/`. The worker builds the payload once using the configured translator or `reading.to_json(context.name)`. Implement `send_message(name, settings, payload)` with a dictionary as the third argument. For bulk delivery, `send_batch(batch)` receives a list of those same triples.
 

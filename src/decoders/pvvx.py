@@ -12,3 +12,7 @@ except ModuleNotFoundError as error:
 class PVVXDecoder:
     check_type = staticmethod(check_type)
     decode = staticmethod(decode)
+
+    @staticmethod
+    def dedup_key(reading: PVVXData) -> int:
+        return reading.counter

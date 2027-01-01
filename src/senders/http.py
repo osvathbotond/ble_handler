@@ -7,7 +7,6 @@ from math import isfinite
 from time import sleep
 from urllib.parse import urlsplit
 
-from decoders._abc import Reading
 from senders._abc import Batch, Sender
 from utils.plugin_manager import register_sender
 
@@ -56,12 +55,12 @@ class HttpSender(Sender):
             with connection.getresponse() as response:
                 return response.status
 
-    def send_message(self, name: str, settings: dict, reading: Reading) -> None:
-        self.send_payload(reading.to_json(name), name)
+    def send_message(self, name: str, settings: dict, payload: dict) -> None:
+        self.send_payload(payload, name)
 
     def send_batch(self, batch: Batch) -> None:
-        payload = [reading.to_json(name) for name, _, reading in batch]
-        self.send_payload(payload, f"batch of {len(batch)} readings")
+        payloads = [payload for _, _, payload in batch]
+        self.send_payload(payloads, f"batch of {len(batch)} readings")
 
     def send_payload(self, payload: dict | list[dict], description: str) -> None:
         # Serialize once so retries reuse the same records and measurement IDs.

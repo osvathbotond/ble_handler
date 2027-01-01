@@ -1,7 +1,6 @@
 from pymongo import MongoClient
 
-from decoders._abc import Reading
-from senders._abc import Batch, Sender, batch_records
+from senders._abc import Batch, Sender
 from utils.plugin_manager import register_sender
 
 
@@ -24,13 +23,11 @@ class MongoDBSender(Sender):
     def teardown(self) -> None:
         self.client.close()
 
-    def send_message(self, name: str, _: dict, reading: Reading) -> None:
-        self.collection.insert_one(reading.to_json(name))
+    def send_message(self, name: str, _: dict, payload: dict) -> None:
+        # PyMongo adds _id to each document in place.
+        self.collection.insert_one(payload.copy())
 
     def send_batch(self, batch: Batch) -> None:
-        # PyMongo adds _id to each document in place.
-        documents = list(
-            batch_records(batch, lambda name, _, reading: reading.to_json(name).copy())
-        )
+        documents = [payload.copy() for _, _, payload in batch]
         if documents:
             self.collection.insert_many(documents, ordered=False)

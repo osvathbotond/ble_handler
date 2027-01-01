@@ -1,5 +1,4 @@
 import logging
-from dataclasses import dataclass
 from queue import Empty, Full, Queue
 from threading import TIMEOUT_MAX, Thread
 from time import monotonic
@@ -12,12 +11,12 @@ from translators import ReadingContext, Translator
 logger = logging.getLogger(__name__)
 
 
-@dataclass
-class TranslatedReading:
-    payload: dict
-
-    def to_json(self, name: str) -> dict:
-        return self.payload
+def build_payload(
+    reading: Reading, context: ReadingContext, translator: Translator | None = None
+) -> dict:
+    if translator is None:
+        return reading.to_json(context.name)
+    return translator(reading, context)
 
 
 class SenderWorker:
@@ -92,9 +91,7 @@ class SenderWorker:
 
             settings, reading, context, translator = message
             try:
-                payload: Reading = reading
-                if translator is not None:
-                    payload = TranslatedReading(translator(reading, context))
+                payload = build_payload(reading, context, translator)
                 if self.batch_size:
                     if not batch:
                         deadline = monotonic() + self.batch_timeout

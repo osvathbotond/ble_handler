@@ -5,7 +5,6 @@ from unittest.mock import patch
 from uuid import UUID
 
 from main import Main
-from decoders.pvvx import PVVXDecoder
 from senders.http import HttpSender
 from senders.print import PrintSender
 from utils.plugin_manager import get_senders
@@ -77,8 +76,9 @@ class HttpSenderTests(unittest.TestCase):
     def test_batch_retries_the_same_array_including_single_reading_batches(self):
         sender = HttpSender()
         sender.setup({"url": "https://example.com/measurements"})
-        reading = PVVXDecoder.decode(PACKET)
-        batch = [("kitchen", {}, reading), ("office", {}, reading)]
+        kitchen = {"name": "kitchen", "temperature": 21.5}
+        office = {"name": "office", "temperature": 19.5}
+        batch = [("kitchen", {}, kitchen), ("office", {}, office)]
         with (
             patch.object(sender, "post", side_effect=[TimeoutError(), 204, 200]) as post,
             patch("senders.http.sleep"),
@@ -89,34 +89,31 @@ class HttpSenderTests(unittest.TestCase):
 
         first, retry, partial = [call.args[0] for call in post.call_args_list]
         self.assertEqual(first, retry)
-        self.assertEqual(
-            json.loads(first), [reading.to_json("kitchen"), reading.to_json("office")]
-        )
-        self.assertEqual(json.loads(partial), [reading.to_json("kitchen")])
+        self.assertEqual(json.loads(first), [kitchen, office])
+        self.assertEqual(json.loads(partial), [kitchen])
 
     def test_default_payload_and_retry_limit(self):
         sender = HttpSender()
         sender.setup({"url": "http://localhost:8000/readings", "retries": 1})
-        reading = PVVXDecoder.decode(PACKET)
+        payload = {"name": "sensor", "temperature": -12.34}
         with (
             patch.object(sender, "post", side_effect=[429, 503]) as post,
             patch("senders.http.sleep"),
             self.assertLogs("senders.http", "WARNING"),
         ):
             with self.assertRaisesRegex(RuntimeError, "503"):
-                sender.send_message("sensor", {}, reading)
+                sender.send_message("sensor", {}, payload)
         self.assertEqual(post.call_count, 2)
         self.assertEqual(post.call_args_list[0], post.call_args_list[1])
-        self.assertEqual(json.loads(post.call_args.args[0]), reading.to_json("sensor"))
+        self.assertEqual(json.loads(post.call_args.args[0]), payload)
 
     def test_does_not_retry_rejected_requests_or_redirects(self):
         sender = HttpSender()
         sender.setup({"url": "https://example.com/measurements"})
-        reading = PVVXDecoder.decode(PACKET)
         for status in (307, 400, 401, 403):
             with patch.object(sender, "post", return_value=status) as post:
                 with self.assertRaisesRegex(RuntimeError, str(status)):
-                    sender.send_message("sensor", {}, reading)
+                    sender.send_message("sensor", {}, {"name": "sensor"})
                 post.assert_called_once()
 
     def test_bearer_token_requires_https_and_a_configured_secret(self):
