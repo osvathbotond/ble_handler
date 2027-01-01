@@ -1,12 +1,8 @@
 import json
-import logging
 from collections import defaultdict
 
 from senders._abc import Batch, Sender, batch_records
 from utils.plugin_manager import register_sender
-
-
-logger = logging.getLogger(__name__)
 
 
 @register_sender("file")
@@ -35,7 +31,4 @@ class FileSender(Sender):
             lines[filename].append(line)
 
         for filename, records in lines.items():
-            try:
-                self.write(filename, "".join(records))
-            except OSError:
-                logger.exception("Failed to write batch to %s", filename)
+            self.write(filename, "".join(records))

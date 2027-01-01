@@ -2,6 +2,7 @@ import json
 import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from queue import Queue
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import Mock, patch
@@ -302,7 +303,10 @@ class GatewayTests(unittest.TestCase):
 
         self.slow.send_message.side_effect = slow
         self.fast.send_message.side_effect = fast
-        with patch("main.scan", scan):
+        with (
+            patch("main.scan", scan),
+            patch("utils.sender_worker.Queue", side_effect=lambda maxsize: Queue(100)),
+        ):
             with self.assertLogs("utils.sender_worker", "WARNING") as logs:
                 self.gateway.main()
         self.assertIn("slow queue full", logs.output[0])

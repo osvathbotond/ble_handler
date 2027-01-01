@@ -7,7 +7,7 @@ from math import isfinite
 from time import sleep
 from urllib.parse import urlsplit
 
-from senders._abc import Batch, Sender
+from senders._abc import Batch, PermanentDeliveryError, Sender
 from utils.plugin_manager import register_sender
 
 
@@ -64,7 +64,10 @@ class HttpSender(Sender):
 
     def send_payload(self, payload: dict | list[dict], description: str) -> None:
         # Serialize once so retries reuse the same records and measurement IDs.
-        body = json.dumps(payload, allow_nan=False).encode()
+        try:
+            body = json.dumps(payload, allow_nan=False).encode()
+        except (TypeError, ValueError) as exc:
+            raise PermanentDeliveryError("Invalid HTTP payload") from exc
         for attempt in range(self.retries + 1):
             try:
                 status = self.post(body)
@@ -75,7 +78,9 @@ class HttpSender(Sender):
                 if 200 <= status < 300:
                     return
                 retryable = status in (408, 429) or 500 <= status < 600
-                if attempt == self.retries or not retryable:
+                if not retryable:
+                    raise PermanentDeliveryError(f"HTTP sender received status {status}")
+                if attempt == self.retries:
                     raise RuntimeError(f"HTTP sender received status {status}")
 
             logger.warning("Retrying HTTP for %s (attempt %d)", description, attempt + 2)

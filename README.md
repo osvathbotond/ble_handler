@@ -72,9 +72,11 @@ By default, each sender delivers readings immediately. To enable batching, add a
 
 The worker sends a batch when it reaches `size` or when `timeout_seconds` elapses from the first reading, whichever comes first. It also flushes a partial batch on clean shutdown. The defaults are 10 readings and 30 seconds. Use a positive integer size and a positive timeout in seconds.
 
+Each worker retries failed deliveries in order, waiting 1, 2, 4, 8, 16, 32 and then 60 seconds between attempts. New readings can fill the 1,000-slot memory queue during retries. Once full, the worker drops new arrivals. Shutdown interrupts retry waits and attempts to flush queued readings. Failed deliveries during shutdown are lost. Retrying a partially delivered batch can duplicate records.
+
 Each batch entry contains the device name, its sender settings, and the payload dictionary. HTTP posts one JSON array, MongoDB uses `insert_many()`, and InfluxDB submits a list of points in one write call. The file sender groups readings by filename and writes one block of newline-delimited JSON per file.
 
-The default `send_batch(batch)` calls `send_message()` for each entry and logs failures individually. MQTT uses this behavior to preserve individual messages and topics. Print also uses it to keep one reading per line. If you enable batching for a sender that uses this default, the gateway warns at startup that it will buffer readings and send them individually.
+For senders using the default `send_batch(batch)`, the worker calls `send_message()` for each entry and retries failed readings individually. MQTT uses this behavior to preserve individual messages and topics. Print also uses it to keep one reading per line. If you enable batching for a sender that uses this default, the gateway warns at startup that it will buffer readings and send them individually.
 
 ## HTTP sender
 
@@ -94,7 +96,7 @@ The immutable `ReadingContext` from `translators` contains the configured device
 
 The `pvvx_d1` translator returns the five measurement fields plus `mac_address` and `id` from the context. Remove the old `include_metadata` setting and select just `"translator": "pvvx_d1"` for the complete D1 record, as in `config.http.json`.
 
-The default timeout is five seconds. Network failures and HTTP 408, 429 and 5xx responses trigger up to two retries with the same JSON body. Set `retries` from 0 to 5. Any 2xx response confirms delivery. After the last failed attempt, the worker logs the failure and continues with the next reading.
+The default timeout is five seconds. Network failures and HTTP 408, 429 and 5xx responses trigger up to two retries with the same JSON body. Set `retries` from 0 to 5. Any 2xx response confirms delivery. After these attempts fail, the worker retries the same payload. Other HTTP statuses and invalid JSON payloads are permanent failures.
 
 With `BLE_HTTP_TOKEN` exported in your shell, run the configured sender locally.
 
@@ -131,5 +133,5 @@ Decoders can define an optional static method `dedup_key(reading)` that returns 
 
 The PVVX decoder in `src/decoders/pvvx.py` uses the measurement counter as its key for both the native implementation in `src/cpp/pvvx_data.cpp` and the Python fallback in `src/decoders/_pvvx_data_py.py`.
 
-Add sender plugins under `src/senders/`. The worker builds the payload once using the configured translator or `reading.to_json(context.name)`. Implement `send_message(name, settings, payload)` with a dictionary as the third argument. For bulk delivery, `send_batch(batch)` receives a list of those same triples.
+Add sender plugins under `src/senders/`. The worker builds the payload once using the configured translator or `reading.to_json(context.name)`. Implement `send_message(name, settings, payload)` with a dictionary as the third argument. For bulk delivery, `send_batch(batch)` receives a list of those same triples. Raise an exception to trigger retries or `PermanentDeliveryError` from `senders._abc` to skip an undeliverable payload.
 

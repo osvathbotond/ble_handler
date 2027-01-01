@@ -20,6 +20,10 @@ def batch_records(
             logger.exception("Failed to prepare %s reading for batch", name)
 
 
+class PermanentDeliveryError(RuntimeError):
+    """The sender cannot deliver this payload by retrying it."""
+
+
 class Sender(ABC):
     @abstractmethod
     def setup(self, config: dict) -> None: ...

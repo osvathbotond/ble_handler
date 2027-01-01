@@ -1,10 +1,10 @@
 import logging
 from queue import Empty, Full, Queue
-from threading import TIMEOUT_MAX, Thread
+from threading import TIMEOUT_MAX, Event, Thread
 from time import monotonic
 
 from decoders._abc import Reading
-from senders._abc import Batch, Sender
+from senders._abc import Batch, PermanentDeliveryError, Sender
 from translators import ReadingContext, Translator
 
 
@@ -39,11 +39,13 @@ class SenderWorker:
                 raise ValueError(f"{name} batch timeout_seconds must be positive and finite")
         self.queue: Queue[
             tuple[dict, Reading, ReadingContext, Translator | None] | None
-        ] = Queue(maxsize=100)
+        ] = Queue(maxsize=1000)
+        self.stopping = Event()
+        self.individual_batch = getattr(type(sender), "send_batch", None) is Sender.send_batch
         self.thread = Thread(target=self.run, name=f"sender-{name}")
 
     def start(self) -> None:
-        if self.batch_size and getattr(type(self.sender), "send_batch", None) is Sender.send_batch:
+        if self.batch_size and self.individual_batch:
             logger.warning(
                 "Batching enabled for %s, but it uses the default send_batch(): "
                 "readings will be buffered and sent individually",
@@ -63,11 +65,34 @@ class SenderWorker:
         except Full:
             logger.warning("%s queue full, dropped %s reading", self.name, context.name)
 
+    def deliver(self, batch: Batch, *, bulk: bool) -> None:
+        delay = 1
+        while True:
+            try:
+                if bulk:
+                    self.sender.send_batch(batch)
+                else:
+                    self.sender.send_message(*batch[0])
+                return
+            except PermanentDeliveryError:
+                logger.exception("%s rejected %d readings", self.name, len(batch))
+                return
+            except Exception:
+                logger.exception(
+                    "%s failed to send %d readings, retrying in %ds",
+                    self.name, len(batch), delay,
+                )
+                if self.stopping.wait(delay):
+                    logger.warning("%s dropped %d readings on shutdown", self.name, len(batch))
+                    return
+                delay = min(delay * 2, 60)
+
     def flush(self, batch: Batch) -> None:
-        try:
-            self.sender.send_batch(batch)
-        except Exception:
-            logger.exception("%s failed to send %d readings", self.name, len(batch))
+        if self.individual_batch:
+            for entry in batch:
+                self.deliver([entry], bulk=False)
+        else:
+            self.deliver(batch, bulk=True)
 
     def run(self) -> None:
         batch: Batch = []
@@ -92,16 +117,20 @@ class SenderWorker:
             settings, reading, context, translator = message
             try:
                 payload = build_payload(reading, context, translator)
-                if self.batch_size:
-                    if not batch:
-                        deadline = monotonic() + self.batch_timeout
-                    batch.append((context.name, settings, payload))
-                else:
-                    self.sender.send_message(context.name, settings, payload)
             except Exception:
-                logger.exception("%s failed to send %s", self.name, context.name)
+                logger.exception("%s failed to prepare %s", self.name, context.name)
+                continue
+
+            entry = (context.name, settings, payload)
+            if self.batch_size:
+                if not batch:
+                    deadline = monotonic() + self.batch_timeout
+                batch.append(entry)
+            else:
+                self.deliver([entry], bulk=False)
 
     def stop(self) -> None:
         # The stop signal follows all pending readings in the queue.
+        self.stopping.set()
         self.queue.put(None)
         self.thread.join()

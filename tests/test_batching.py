@@ -82,6 +82,51 @@ class BatchingTests(unittest.TestCase):
         self.assertIn("kitchen", logs.output[0])
         self.assertEqual([call.args for call in deliver.call_args_list], batch)
 
+    def test_retries_same_reading_with_capped_backoff_before_next_reading(self):
+        worker = SenderWorker("test", self.sender)
+        self.sender.send_message.side_effect = [OSError("offline")] * 8 + [None, None]
+        worker.submit({}, self.reading, self.context)
+        worker.submit({}, self.reading, self.context)
+        worker.queue.put(None)
+        with patch.object(worker.stopping, "wait", return_value=False) as wait:
+            with self.assertLogs("utils.sender_worker", "ERROR"):
+                worker.run()
+        self.assertEqual([call.args[0] for call in wait.call_args_list],
+                         [1, 2, 4, 8, 16, 32, 60, 60])
+        self.assertEqual(self.reading.to_json.call_count, 2)
+        self.assertEqual(self.sender.send_message.call_count, 10)
+
+    def test_batch_retry_keeps_original_entries(self):
+        worker = SenderWorker("test", self.sender, batch={"size": 2})
+        self.sender.send_batch.side_effect = [TimeoutError(), None]
+        for _ in range(2):
+            worker.submit({}, self.reading, self.context)
+        worker.queue.put(None)
+        with patch.object(worker.stopping, "wait", return_value=False):
+            with self.assertLogs("utils.sender_worker", "ERROR"):
+                worker.run()
+        first, retry = self.sender.send_batch.call_args_list
+        self.assertIs(first.args[0], retry.args[0])
+        self.assertEqual(self.reading.to_json.call_count, 2)
+
+    def test_shutdown_interrupts_retry_wait(self):
+        worker = SenderWorker("test", self.sender)
+        failed = Event()
+
+        def offline(*args):
+            failed.set()
+            raise OSError("offline")
+
+        self.sender.send_message.side_effect = offline
+        worker.submit({}, self.reading, self.context)
+        with self.assertLogs("utils.sender_worker", "ERROR"):
+            worker.start()
+            try:
+                self.assertTrue(failed.wait(2))
+            finally:
+                worker.stop()
+        self.sender.send_message.assert_called_once()
+
     def test_invalid_batch_settings_fail_before_worker_starts(self):
         invalid = [
             False,
