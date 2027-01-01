@@ -3,7 +3,7 @@ from influxdb_client import Point
 from influxdb_client.client.write_api import SYNCHRONOUS
 
 from decoders._abc import Reading
-from senders._abc import Sender
+from senders._abc import Batch, Sender, batch_records
 from utils.plugin_manager import register_sender
 
 
@@ -27,7 +27,7 @@ class InfluxDBSender(Sender):
     def teardown(self) -> None:
         self.client.close()
 
-    def send_message(self, name: str, settings: dict, reading: Reading) -> None:
+    def point(self, name: str, settings: dict, reading: Reading) -> Point:
         p = Point(settings["measurement"])
 
         for key, value in reading.to_json(name).items():
@@ -43,4 +43,13 @@ class InfluxDBSender(Sender):
                         f'Invalid option in typemap for device {name}: "{other}"'
                     )
 
-        self.write_api.write(bucket=self.bucket, record=p)
+        return p
+
+    def send_message(self, name: str, settings: dict, reading: Reading) -> None:
+        point = self.point(name, settings, reading)
+        self.write_api.write(bucket=self.bucket, record=point)
+
+    def send_batch(self, batch: Batch) -> None:
+        points = list(batch_records(batch, self.point))
+        if points:
+            self.write_api.write(bucket=self.bucket, record=points)

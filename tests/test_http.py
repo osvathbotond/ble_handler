@@ -74,6 +74,26 @@ class HttpSenderTests(unittest.TestCase):
         )
         self.assertNotEqual(first_id, json.loads(requests[2].args[2])["id"])
 
+    def test_batch_retries_the_same_array_including_single_reading_batches(self):
+        sender = HttpSender()
+        sender.setup({"url": "https://example.com/measurements"})
+        reading = PVVXDecoder.decode(PACKET)
+        batch = [("kitchen", {}, reading), ("office", {}, reading)]
+        with (
+            patch.object(sender, "post", side_effect=[TimeoutError(), 204, 200]) as post,
+            patch("senders.http.sleep"),
+            self.assertLogs("senders.http", "WARNING"),
+        ):
+            sender.send_batch(batch)
+            sender.send_batch(batch[:1])
+
+        first, retry, partial = [call.args[0] for call in post.call_args_list]
+        self.assertEqual(first, retry)
+        self.assertEqual(
+            json.loads(first), [reading.to_json("kitchen"), reading.to_json("office")]
+        )
+        self.assertEqual(json.loads(partial), [reading.to_json("kitchen")])
+
     def test_default_payload_and_retry_limit(self):
         sender = HttpSender()
         sender.setup({"url": "http://localhost:8000/readings", "retries": 1})

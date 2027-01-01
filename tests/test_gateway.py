@@ -207,6 +207,38 @@ class GatewayTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'requires decoder "pvvx"'):
                 Device(MAC, config)
 
+    def test_batch_shares_sender_across_devices_and_flushes_on_shutdown(self):
+        config = self.gateway.config.config["senders"]
+        config["fast"]["batch"] = {"size": 2, "timeout_seconds": 30}
+        other_mac = "66:55:44:33:22:11"
+        self.gateway.devices[other_mac] = Device(
+            other_mac,
+            {
+                "name": "office",
+                "receiver": "pvvx",
+                "senders": {"fast": {"topic": "office", "translator": "pvvx_d1"}},
+            },
+        )
+
+        def scan(handler, stop_event, addresses):
+            handler(MAC, 3, PACKET, -40)
+            handler(other_mac, 3, PACKET, -50)
+            handler(MAC, 3, packet_with_counter(255), -40)
+            raise KeyboardInterrupt
+
+        with patch("main.scan", scan):
+            self.gateway.main()
+        self.fast.setup.assert_called_once_with({})
+        self.fast.send_message.assert_not_called()
+        first, last = [call.args[0] for call in self.fast.send_batch.call_args_list]
+        self.assertEqual(len(first), 2)
+        self.assertEqual(len(last), 1)
+        self.assertEqual(first[0][:2], ("kitchen", {"topic": "temperatures"}))
+        self.assertEqual(first[1][:2], ("office", {"topic": "office"}))
+        self.assertEqual(first[1][2].to_json("office")["mac_address"], other_mac)
+        self.assertEqual(last[0][2].counter, 255)
+        self.assertEqual(self.slow.send_message.call_count, 2)
+
     def test_slow_sender_drops_only_its_newest_reading(self):
         blocked, release, delivered = Event(), Event(), Event()
         first_batch = Event()

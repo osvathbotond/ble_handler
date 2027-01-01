@@ -50,9 +50,35 @@ Note that `sudo` might be neccessary to have access to the bluetooth of your dev
 ## Setting up the `config.json`
 There are two parts of the `config.json` file: `devices` and `senders`. In the `senders` section, you need to set up all of the senders you want to use. In the `devices` section, you need to set up all of your devices. Note that you can different senders for each device.
 
+## Batching
+
+By default, each sender delivers readings immediately. To enable batching, add a `batch` object to that sender in the top-level `senders` section. This example batches HTTP readings from all devices while print stays immediate.
+
+```json
+{
+  "senders": {
+    "print": {},
+    "http": {
+      "url": "https://example.com/measurements",
+      "token_env": "BLE_HTTP_TOKEN",
+      "batch": {
+        "size": 10,
+        "timeout_seconds": 30
+      }
+    }
+  }
+}
+```
+
+The worker sends a batch when it reaches `size` or when `timeout_seconds` elapses from the first reading, whichever comes first. It also flushes a partial batch on clean shutdown. The defaults are 10 readings and 30 seconds. Use a positive integer size and a positive timeout in seconds.
+
+Each batch entry contains the device name, its sender settings, and the reading after any translation. HTTP posts one JSON array, MongoDB uses `insert_many()`, and InfluxDB submits a list of points in one write call. The file sender groups readings by filename and writes one block of newline-delimited JSON per file.
+
+The default `send_batch(batch)` calls `send_message()` for each entry and logs failures individually. MQTT uses this behavior to preserve individual messages and topics. Print also uses it to keep one reading per line. If you enable batching for a sender that uses this default, the gateway warns at startup that it will buffer readings and send them individually.
+
 ## HTTP sender
 
-The `http` sender posts one JSON object per reading. Copy `config.http.json` and replace the example URL with your endpoint. The example prints readings locally and sends the integer fields for a Cloudflare Worker that writes to D1. The Worker should resolve `mac_address` to `sensor_id` and treat a repeated measurement `id` as a successful delivery.
+The `http` sender posts one JSON object per reading by default. With batching enabled, it posts a JSON array, even for a single reading. Configure the endpoint to accept arrays before enabling batching. Copy `config.http.json` and replace the example URL with your endpoint. The example prints readings locally and sends the integer fields for a Cloudflare Worker that writes to D1. The Worker should resolve `mac_address` to `sensor_id` and treat a repeated measurement `id` as a successful delivery.
 
 The top-level sender settings apply to all devices. Set `token_env` to the name of an environment variable containing a bearer token. This requires HTTPS. Omit `token_env` for an endpoint without authentication.
 

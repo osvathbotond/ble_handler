@@ -8,7 +8,7 @@ from time import sleep
 from urllib.parse import urlsplit
 
 from decoders._abc import Reading
-from senders._abc import Sender
+from senders._abc import Batch, Sender
 from utils.plugin_manager import register_sender
 
 
@@ -57,8 +57,14 @@ class HttpSender(Sender):
                 return response.status
 
     def send_message(self, name: str, settings: dict, reading: Reading) -> None:
-        # Serialize once so a lost response never changes the ID on retry.
-        payload = reading.to_json(name)
+        self.send_payload(reading.to_json(name), name)
+
+    def send_batch(self, batch: Batch) -> None:
+        payload = [reading.to_json(name) for name, _, reading in batch]
+        self.send_payload(payload, f"batch of {len(batch)} readings")
+
+    def send_payload(self, payload: dict | list[dict], description: str) -> None:
+        # Serialize once so retries reuse the same records and measurement IDs.
         body = json.dumps(payload, allow_nan=False).encode()
         for attempt in range(self.retries + 1):
             try:
@@ -73,5 +79,5 @@ class HttpSender(Sender):
                 if attempt == self.retries or not retryable:
                     raise RuntimeError(f"HTTP sender received status {status}")
 
-            logger.warning("Retrying HTTP for %s (attempt %d)", name, attempt + 2)
+            logger.warning("Retrying HTTP for %s (attempt %d)", description, attempt + 2)
             sleep(2**attempt)

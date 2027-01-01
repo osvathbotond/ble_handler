@@ -131,8 +131,9 @@ def setup_senders(config: dict) -> None:
             if sender_name not in config:
                 continue
 
-            worker = SenderWorker(sender_name, sender)
-            sender.setup(config[sender_name])
+            options = config[sender_name].copy()
+            worker = SenderWorker(sender_name, sender, batch=options.pop("batch", None))
+            sender.setup(options)
             try:
                 worker.start()
             except BaseException:
