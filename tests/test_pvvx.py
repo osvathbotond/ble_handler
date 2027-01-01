@@ -3,7 +3,8 @@ from importlib.util import find_spec
 from time import time
 
 from decoders import _pvvx_data_py, pvvx
-from utils.plugin_manager import get_decoder
+from translators import ReadingContext
+from utils.plugin_manager import get_decoder, get_translator, load_translators
 
 if find_spec("decoders._pvvx_data_cpp") is not None:
     from decoders import _pvvx_data_cpp
@@ -31,6 +32,25 @@ class DecoderCases:
         self.assertEqual(reading.flags, 0x81)
         self.assertEqual(
             reading.to_json("kitchen"),
+            {
+                "name": "kitchen",
+                "timestamp": reading.timestamp,
+                "temperature_centi": -1234,
+                "humidity_centi": 5001,
+                "battery_percent": 100,
+                "battery_mv": 3000,
+                "counter": 254,
+                "flags": 0x81,
+            },
+        )
+
+    def test_minimal_translator_converts_measurements(self):
+        load_translators()
+        translate = get_translator("pvvx_minimal", "pvvx")
+        reading = self.decoder.decode(PACKET)
+        context = ReadingContext(mac="06:05:04:03:02:01", name="kitchen", measurement_id="id")
+        self.assertEqual(
+            translate(reading, context),
             {
                 "name": "kitchen",
                 "timestamp": reading.timestamp,

@@ -84,6 +84,10 @@ The top-level sender settings apply to all devices. Set `token_env` to the name 
 
 Each device can select an optional `translator` for each sender. Without one, the sender uses the reading's normal JSON. The example uses `pvvx_d1` for HTTP and leaves the print output in the usual format. Replace older HTTP `fields` settings with a named translator.
 
+PVVX sends raw integers by default. For example, 26.08 °C and 49.98% appear as `temperature_centi: 2608` and `humidity_centi: 4998`. The other fields are `name`, `timestamp`, `battery_percent`, `battery_mv`, `counter`, and `flags`. Remove the old `pvvx_raw` translator setting to use this format.
+
+Set `"translator": "pvvx_minimal"` in a device's sender settings for the original five fields. This format uses `temperature` in °C, `humidity` in percent, `battery` in percent, `name`, and `timestamp`. The print examples use this translator.
+
 To add a translator, put a Python module in `src/translators/` and register a function with `@register_translator("name", source="pvvx")` from `utils.plugin_manager`. The function takes `(reading, context)` and returns the complete JSON-compatible dictionary. The gateway checks the source decoder at startup and calls the translator once per reading in the sender worker, before any retries.
 
 The immutable `ReadingContext` from `translators` contains the configured device's `mac` and `name` and the reading's `measurement_id`. The gateway generates this UUID once per accepted reading and shares the context across senders.

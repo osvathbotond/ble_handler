@@ -11,9 +11,12 @@
                     "measurement": "my_temp_measurement",
                     "typemap": {
                         "name": "tag",
-                        "temperature": "field",
-                        "humidity": "field",
-                        "battery": "field",
+                        "temperature_centi": "field",
+                        "humidity_centi": "field",
+                        "battery_percent": "field",
+                        "battery_mv": "field",
+                        "counter": "field",
+                        "flags": "field",
                         "timestamp": "time"
                     }
                 }
@@ -23,7 +26,7 @@
             "name": "bbbbbb",
             "decoder": "pvvx",
             "senders": {
-                "print": {},
+                "print": {"translator": "pvvx_minimal"},
                 "mongodb": {},
                 "file": {
                     "filename": "./bbbbbb.json"

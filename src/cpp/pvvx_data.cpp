@@ -93,9 +93,12 @@ pybind11::dict toJson(const PVVXData& data, const std::string& name) {
     return pybind11::dict(
         "name"_a = name,
         "timestamp"_a = data.timestamp,
-        "temperature"_a = data.temperature / 100.0,
-        "humidity"_a = data.humidity / 100.0,
-        "battery"_a = data.battery_level);
+        "temperature_centi"_a = data.temperature,
+        "humidity_centi"_a = data.humidity,
+        "battery_percent"_a = data.battery_level,
+        "battery_mv"_a = data.battery_mv,
+        "counter"_a = data.counter,
+        "flags"_a = data.flags);
 }
 
 PYBIND11_MODULE(_pvvx_data_cpp, m) {

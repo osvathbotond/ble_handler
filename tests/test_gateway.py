@@ -18,11 +18,7 @@ MAC = "06:05:04:03:02:01"
 
 
 def packet_with_counter(counter: int) -> bytes:
-    # Make the sequence observable in the default payload, which omits the counter.
-    packet = bytearray(PACKET)
-    packet[10:12] = (counter * 100).to_bytes(2, "little")
-    packet[17] = counter
-    return bytes(packet)
+    return PACKET[:-2] + bytes([counter, PACKET[-1]])
 
 
 class GatewayTests(unittest.TestCase):
@@ -90,11 +86,11 @@ class GatewayTests(unittest.TestCase):
         with patch("main.scan", scan):
             self.assertEqual(self.gateway.main(), 0)
         self.assertEqual(self.fast.send_message.call_count, 3)
-        for call, temperature in zip(self.fast.send_message.call_args_list, [-12.34, 255, 0]):
+        for call, counter in zip(self.fast.send_message.call_args_list, [254, 255, 0]):
             name, settings, payload = call.args
             self.assertEqual(name, "kitchen")
             self.assertEqual(settings, {"topic": "temperatures"})
-            self.assertEqual(payload["temperature"], temperature)
+            self.assertEqual(payload["counter"], counter)
         self.slow.teardown.assert_called_once()
         self.fast.teardown.assert_called_once()
 
@@ -113,7 +109,7 @@ class GatewayTests(unittest.TestCase):
             self.gateway.main()
 
         received = [
-            (call.args[0], call.args[2]["temperature"])
+            (call.args[0], call.args[2]["counter"])
             for call in self.fast.send_message.call_args_list
         ]
         self.assertEqual(
@@ -158,15 +154,14 @@ class GatewayTests(unittest.TestCase):
     def test_pvvx_accepts_unchanged_measurements_with_new_counters(self):
         def scan(handler, stop_event, addresses):
             for counter in (254, 254, 255):
-                packet = PACKET[:-2] + bytes([counter, PACKET[-1]])
-                handler(MAC, 3, packet, -40)
+                handler(MAC, 3, packet_with_counter(counter), -40)
 
         with patch("main.scan", scan):
             self.gateway.main()
         temperatures = [
-            call.args[2]["temperature"] for call in self.fast.send_message.call_args_list
+            call.args[2]["temperature_centi"] for call in self.fast.send_message.call_args_list
         ]
-        self.assertEqual(temperatures, [-12.34, -12.34])
+        self.assertEqual(temperatures, [-1234, -1234])
 
     def test_translator_is_selected_per_sender(self):
         config = {
@@ -187,7 +182,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(data["mac_address"], MAC)
         self.assertIn("id", data)
         original = self.fast.send_message.call_args.args[2]
-        self.assertEqual(original["temperature"], -12.34)
+        self.assertEqual(original["temperature_centi"], -1234)
         self.assertNotIn("id", original)
 
     def test_translators_share_one_immutable_context_per_reading(self):
@@ -274,7 +269,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(first[0][:2], ("kitchen", {"topic": "temperatures"}))
         self.assertEqual(first[1][:2], ("office", {"topic": "office"}))
         self.assertEqual(first[1][2]["mac_address"], other_mac)
-        self.assertEqual(last[0][2]["temperature"], 255)
+        self.assertEqual(last[0][2]["counter"], 255)
         self.assertEqual(self.slow.send_message.call_count, 2)
 
     def test_slow_sender_drops_only_its_newest_reading(self):
@@ -282,14 +277,14 @@ class GatewayTests(unittest.TestCase):
         first_batch = Event()
 
         def slow(name, settings, payload):
-            if payload["temperature"] == 0:
+            if payload["counter"] == 0:
                 blocked.set()
                 release.wait(5)
 
         def fast(name, settings, payload):
-            if payload["temperature"] == 50:
+            if payload["counter"] == 50:
                 first_batch.set()
-            if payload["temperature"] == 101:
+            if payload["counter"] == 101:
                 delivered.set()
 
         def scan(handler, stop_event, addresses):
@@ -312,10 +307,10 @@ class GatewayTests(unittest.TestCase):
                 self.gateway.main()
         self.assertIn("slow queue full", logs.output[0])
         self.assertEqual(self.fast.send_message.call_count, 102)
-        temperatures = [
-            call.args[2]["temperature"] for call in self.slow.send_message.call_args_list
+        counters = [
+            call.args[2]["counter"] for call in self.slow.send_message.call_args_list
         ]
-        self.assertEqual(temperatures, list(range(101)))
+        self.assertEqual(counters, list(range(101)))
 
     def test_sender_failures_are_logged_and_cleanup_continues(self):
         self.slow.send_message.side_effect = [OSError("write failed"), None]

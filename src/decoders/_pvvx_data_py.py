@@ -25,9 +25,12 @@ class PVVXData:
         return {
             "name": name,
             "timestamp": self.timestamp,
-            "temperature": self.temperature / 100,
-            "humidity": self.humidity / 100,
-            "battery": self.battery_level,
+            "temperature_centi": self.temperature,
+            "humidity_centi": self.humidity,
+            "battery_percent": self.battery_level,
+            "battery_mv": self.battery_mv,
+            "counter": self.counter,
+            "flags": self.flags,
         }
 
 

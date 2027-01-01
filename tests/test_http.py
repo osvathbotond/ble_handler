@@ -48,6 +48,8 @@ class HttpSenderTests(unittest.TestCase):
                 requests = client.request.call_args_list
 
         self.assertEqual(output.call_count, 2)
+        self.assertEqual(output.call_args.args[0]["temperature"], -12.34)
+        self.assertEqual(output.call_args.args[0]["humidity"], 50.01)
         self.assertNotIn("id", output.call_args.args[0])
         self.assertNotIn("mac_address", output.call_args.args[0])
         self.assertEqual(len(requests), 3)
