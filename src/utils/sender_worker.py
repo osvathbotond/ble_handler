@@ -19,7 +19,7 @@ def build_payload(
 
 
 class SenderWorker:
-    def __init__(self, name: str, sender: Sender, batch: dict | None = None):
+    def __init__(self, name: str, sender: Sender, batch: dict | None = None) -> None:
         self.name = name
         self.sender = sender
         self.batch_size = 0

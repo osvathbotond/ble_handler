@@ -5,6 +5,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from main import Main
+from senders._abc import Batch
 from senders.http import HttpSender
 from senders.print import PrintSender
 from utils.plugin_manager import get_senders
@@ -80,9 +81,11 @@ class HttpSenderTests(unittest.TestCase):
         sender.setup({"url": "https://example.com/measurements"})
         kitchen = {"name": "kitchen", "temperature": 21.5}
         office = {"name": "office", "temperature": 19.5}
-        batch = [("kitchen", {}, kitchen), ("office", {}, office)]
+        batch: Batch = [("kitchen", {}, kitchen), ("office", {}, office)]
         with (
-            patch.object(sender, "post", side_effect=[TimeoutError(), 204, 200]) as post,
+            patch.object(
+                sender, "post", side_effect=[TimeoutError(), 204, 200]
+            ) as post,
             patch("senders.http.sleep"),
             self.assertLogs("senders.http", "WARNING"),
         ):

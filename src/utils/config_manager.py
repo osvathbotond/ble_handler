@@ -1,10 +1,11 @@
 import json
+from pathlib import Path
 
 from utils.device import Device
 
 
 class Config:
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str | Path) -> None:
         with open(path) as f:
             self.config = json.load(f)
 

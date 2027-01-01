@@ -23,7 +23,7 @@ class MongoDBSender(Sender):
     def teardown(self) -> None:
         self.client.close()
 
-    def send_message(self, name: str, _: dict, payload: dict) -> None:
+    def send_message(self, name: str, settings: dict, payload: dict) -> None:
         # PyMongo adds _id to each document in place.
         self.collection.insert_one(payload.copy())
 

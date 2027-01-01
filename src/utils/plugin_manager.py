@@ -1,6 +1,8 @@
 import logging
+from collections.abc import Callable
 from importlib import import_module
 from pkgutil import walk_packages
+from typing import TypeVar
 
 import decoders
 import senders
@@ -17,26 +19,28 @@ _DECODERS: dict[str, type[Decoder]] = {}
 _SENDERS: dict[str, Sender] = {}
 _TRANSLATORS: dict[str, tuple[str, Translator]] = {}
 _WORKERS: dict[str, SenderWorker] = {}
+DecoderClass = TypeVar("DecoderClass", bound=type[Decoder])
+SenderType = TypeVar("SenderType", bound=Sender)
 
 
 # Register
-def register_decoder(name: str):
-    def decorator(cls: type[Decoder]) -> type[Decoder]:
+def register_decoder(name: str) -> Callable[[DecoderClass], DecoderClass]:
+    def decorator(cls: DecoderClass) -> DecoderClass:
         _DECODERS[name] = cls
         return cls
 
     return decorator
 
 
-def register_sender(name: str):
-    def decorator(cls):
+def register_sender(name: str) -> Callable[[type[SenderType]], type[SenderType]]:
+    def decorator(cls: type[SenderType]) -> type[SenderType]:
         _SENDERS[name] = cls()
         return cls
 
     return decorator
 
 
-def register_translator(name: str, source: str):
+def register_translator(name: str, source: str) -> Callable[[Translator], Translator]:
     def decorator(translate: Translator) -> Translator:
         _TRANSLATORS[name] = (source, translate)
         return translate

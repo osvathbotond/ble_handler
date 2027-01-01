@@ -1,5 +1,6 @@
 import json
 from collections import defaultdict
+from typing import TextIO
 
 from senders._abc import Batch, Sender, batch_records
 from utils.plugin_manager import register_sender
@@ -7,8 +8,8 @@ from utils.plugin_manager import register_sender
 
 @register_sender("file")
 class FileSender(Sender):
-    def setup(self, _: dict) -> None:
-        self.files = {}
+    def setup(self, config: dict) -> None:
+        self.files: dict[str, TextIO] = {}
 
     def teardown(self) -> None:
         for file in self.files.values():

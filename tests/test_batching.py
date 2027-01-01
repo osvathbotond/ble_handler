@@ -4,6 +4,7 @@ from importlib.util import find_spec
 from threading import Event
 from unittest.mock import Mock, patch
 
+from senders._abc import Batch
 from senders.file import FileSender
 from senders.print import PrintSender
 from translators import ReadingContext
@@ -25,7 +26,9 @@ class BatchingTests(unittest.TestCase):
         )
         translator.assert_called_once_with(self.reading, self.context)
         self.reading.to_json.assert_not_called()
-        self.assertEqual(build_payload(self.reading, self.context), {"temperature": 21.5})
+        self.assertEqual(
+            build_payload(self.reading, self.context), {"temperature": 21.5}
+        )
         self.reading.to_json.assert_called_once_with("kitchen")
 
     def test_timeout_flushes_while_idle(self):
@@ -72,8 +75,13 @@ class BatchingTests(unittest.TestCase):
 
     def test_default_batch_continues_after_one_failed_send(self):
         sender = PrintSender()
-        batch = [("kitchen", {}, {"name": "kitchen"}), ("office", {}, {"name": "office"})]
-        send = patch.object(sender, "send_message", side_effect=[OSError("failed"), None])
+        batch: Batch = [
+            ("kitchen", {}, {"name": "kitchen"}),
+            ("office", {}, {"name": "office"}),
+        ]
+        send = patch.object(
+            sender, "send_message", side_effect=[OSError("failed"), None]
+        )
         with (
             send as deliver,
             self.assertLogs("senders._abc", "ERROR") as logs,
@@ -91,8 +99,9 @@ class BatchingTests(unittest.TestCase):
         with patch.object(worker.stopping, "wait", return_value=False) as wait:
             with self.assertLogs("utils.sender_worker", "ERROR"):
                 worker.run()
-        self.assertEqual([call.args[0] for call in wait.call_args_list],
-                         [1, 2, 4, 8, 16, 32, 60, 60])
+        self.assertEqual(
+            [call.args[0] for call in wait.call_args_list], [1, 2, 4, 8, 16, 32, 60, 60]
+        )
         self.assertEqual(self.reading.to_json.call_count, 2)
         self.assertEqual(self.sender.send_message.call_count, 10)
 
@@ -147,16 +156,20 @@ class BulkSenderTests(unittest.TestCase):
         sender.setup({})
         first, second = Mock(), Mock()
         sender.files = {"a.json": first, "b.json": second}
-        sender.send_batch([
-            ("kitchen", {"filename": "a.json"}, {"name": "kitchen"}),
-            ("office", {"filename": "b.json"}, {"name": "office"}),
-            ("hall", {"filename": "a.json"}, {"name": "hall"}),
-        ])
+        sender.send_batch(
+            [
+                ("kitchen", {"filename": "a.json"}, {"name": "kitchen"}),
+                ("office", {"filename": "b.json"}, {"name": "office"}),
+                ("hall", {"filename": "a.json"}, {"name": "hall"}),
+            ]
+        )
         for file, names in [(first, ["kitchen", "hall"]), (second, ["office"])]:
             file.write.assert_called_once()
             text = file.write.call_args.args[0]
             self.assertTrue(text.endswith("\n"))
-            self.assertEqual([json.loads(line)["name"] for line in text.splitlines()], names)
+            self.assertEqual(
+                [json.loads(line)["name"] for line in text.splitlines()], names
+            )
 
     @unittest.skipUnless(find_spec("pymongo"), "PyMongo is optional")
     def test_mongodb_inserts_independent_documents_in_one_call(self):
@@ -166,7 +179,9 @@ class BulkSenderTests(unittest.TestCase):
         sender.collection = Mock()
         shared = {"temperature": 21.5}
         sender.send_batch([("kitchen", {}, shared), ("office", {}, shared)])
-        sender.collection.insert_many.assert_called_once_with([shared, shared], ordered=False)
+        sender.collection.insert_many.assert_called_once_with(
+            [shared, shared], ordered=False
+        )
         documents = sender.collection.insert_many.call_args.args[0]
         self.assertIsNot(documents[0], documents[1])
         self.assertIsNot(documents[0], shared)
@@ -182,15 +197,20 @@ class BulkSenderTests(unittest.TestCase):
         kitchen = {"name": "kitchen", "timestamp": 123, "temperature": 21.5}
         garden = {**kitchen, "name": "garden"}
         with self.assertLogs("senders._abc", "ERROR"):
-            sender.send_batch([
-                ("kitchen", {"measurement": "inside", "typemap": typemap}, kitchen),
-                ("invalid", {}, kitchen),
-                ("garden", {"measurement": "outside", "typemap": typemap}, garden),
-            ])
+            sender.send_batch(
+                [
+                    ("kitchen", {"measurement": "inside", "typemap": typemap}, kitchen),
+                    ("invalid", {}, kitchen),
+                    ("garden", {"measurement": "outside", "typemap": typemap}, garden),
+                ]
+            )
         sender.write_api.write.assert_called_once()
         args = sender.write_api.write.call_args.kwargs
         self.assertEqual(args["bucket"], "sensors")
         self.assertEqual(
             [point.to_line_protocol() for point in args["record"]],
-            ["inside,name=kitchen temperature=21.5 123", "outside,name=garden temperature=21.5 123"],
+            [
+                "inside,name=kitchen temperature=21.5 123",
+                "outside,name=garden temperature=21.5 123",
+            ],
         )

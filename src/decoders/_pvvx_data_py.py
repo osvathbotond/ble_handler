@@ -44,5 +44,19 @@ def decode(message: bytes) -> PVVXData:
             "Expected a complete PVVX service data field (19 bytes, UUID 0x181A)"
         )
 
-    size, uid, uuid, mac, *measurements = _PACKET.unpack_from(message)
-    return PVVXData(size, uid, uuid, list(mac), *measurements, int(time()))
+    size, uid, uuid, mac, temperature, humidity, voltage, level, counter, flags = (
+        _PACKET.unpack_from(message)
+    )
+    return PVVXData(
+        size,
+        uid,
+        uuid,
+        list(mac),
+        temperature,
+        humidity,
+        voltage,
+        level,
+        counter,
+        flags,
+        int(time()),
+    )

@@ -160,7 +160,8 @@ class GatewayTests(unittest.TestCase):
         with patch("main.scan", scan):
             self.gateway.main()
         temperatures = [
-            call.args[2]["temperature_centi"] for call in self.fast.send_message.call_args_list
+            call.args[2]["temperature_centi"]
+            for call in self.fast.send_message.call_args_list
         ]
         self.assertEqual(temperatures, [-1234, -1234])
 
@@ -227,7 +228,7 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(data["id"], "test-id")
 
     def test_invalid_translators_fail_at_device_setup(self):
-        config = {
+        config: dict = {
             "name": "kitchen",
             "decoder": "pvvx",
             "senders": {"fast": {"translator": "missing"}},

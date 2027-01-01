@@ -3,6 +3,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 from signal import SIGINT, SIGTERM, signal
 from threading import Event, Thread
+from types import FrameType
 
 from decoders._abc import Decoder
 from utils.bluetooth_utils import advertising_fields, scan
@@ -27,7 +28,7 @@ def find_field(data: bytes, decoder: type[Decoder]) -> bytes | None:
 
 
 class Main:
-    def __init__(self, config_path=None):
+    def __init__(self, config_path: str | Path | None = None) -> None:
         if config_path is None:
             config_path = Path(__file__).resolve().parents[1] / "config.json"
 
@@ -125,7 +126,7 @@ if __name__ == "__main__":
 
     stop_event = Event()
 
-    def request_shutdown(signum, frame):
+    def request_shutdown(signum: int, frame: FrameType | None) -> None:
         stop_event.set()
 
     signal(SIGINT, request_shutdown)

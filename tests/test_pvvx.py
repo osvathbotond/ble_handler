@@ -1,6 +1,8 @@
 import unittest
 from importlib.util import find_spec
 from time import time
+from types import ModuleType
+from typing import TYPE_CHECKING
 
 from decoders import _pvvx_data_py, pvvx
 from translators import ReadingContext
@@ -15,7 +17,15 @@ else:
 PACKET = bytes.fromhex("12 16 1a 18 01 02 03 04 05 06 2e fb 89 13 b8 0b 64 fe 81")
 
 
-class DecoderCases:
+if TYPE_CHECKING:
+    DecoderBase = unittest.TestCase
+else:
+    DecoderBase = object
+
+
+class DecoderCases(DecoderBase):
+    decoder: ModuleType
+
     def test_decodes_all_fields_and_json(self):
         before = int(time())
         reading = self.decoder.decode(PACKET)
@@ -48,7 +58,9 @@ class DecoderCases:
         load_translators()
         translate = get_translator("pvvx_minimal", "pvvx")
         reading = self.decoder.decode(PACKET)
-        context = ReadingContext(mac="06:05:04:03:02:01", name="kitchen", measurement_id="id")
+        context = ReadingContext(
+            mac="06:05:04:03:02:01", name="kitchen", measurement_id="id"
+        )
         self.assertEqual(
             translate(reading, context),
             {
@@ -67,11 +79,13 @@ class DecoderCases:
 
     def test_rejects_truncated_packets_and_wrong_headers(self):
         invalid = [PACKET[:size] for size in range(len(PACKET))]
-        invalid.extend([
-            b"\x11" + PACKET[1:],
-            b"\x12\xff" + PACKET[2:],
-            b"\x12\x16\x18\x1a" + PACKET[4:],
-        ])
+        invalid.extend(
+            [
+                b"\x11" + PACKET[1:],
+                b"\x12\xff" + PACKET[2:],
+                b"\x12\x16\x18\x1a" + PACKET[4:],
+            ]
+        )
         for data in invalid:
             with self.subTest(data=data.hex()):
                 self.assertFalse(self.decoder.check_type(data))
@@ -85,7 +99,7 @@ class PythonDecoderTests(DecoderCases, unittest.TestCase):
 
 @unittest.skipIf(_pvvx_data_cpp is None, "Build the C++ extension with ./build.sh")
 class NativeDecoderTests(DecoderCases, unittest.TestCase):
-    decoder = _pvvx_data_cpp
+    decoder = _pvvx_data_cpp or _pvvx_data_py
 
 
 class DecoderRegistrationTests(unittest.TestCase):
