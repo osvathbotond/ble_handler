@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from decoders._abc import Decoder, Reading
 from translators import ReadingContext
-from utils.plugin_manager import get_decoder, get_sender, get_translator, submit_message
+from utils.plugin_manager import get_decoder, get_translator, submit_message
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +28,6 @@ class Device:
 
         self.senders: list[Callable[[Reading, ReadingContext], None]] = []
         for sender, settings in self.sender_configs.items():
-            get_sender(sender)
             options = settings.copy()
             translator = None
             if "translator" in options:

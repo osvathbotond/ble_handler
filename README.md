@@ -48,7 +48,9 @@ python3 src/main.py -d
 Note that `sudo` might be neccessary to have access to the bluetooth of your device.
 
 ## Setting up the `config.json`
-There are two parts of the `config.json` file: `devices` and `senders`. In the `senders` section, you need to set up all of the senders you want to use. In the `devices` section, you need to set up all of your devices. Note that you can different senders for each device.
+Define each destination under the top-level `senders` key. The key names the instance, and `type` selects its plugin. When `type` is omitted, the instance name selects the plugin as before. Each instance has its own worker, queue, retry schedule and optional snapshot file.
+
+Under each device's `senders` key, reference the instance names and set device-specific options such as the translator. For example, `config.ntfy.json` routes readings to two instances of the `ntfy` plugin named `battery` and `climate`.
 
 ## Batching
 
@@ -128,6 +130,18 @@ In Docker, pass the environment variable by name and mount the config.
 
 ```bash
 docker run --rm --net=host -e BLE_HTTP_TOKEN -v "$PWD/config.http.json:/app/config.json:ro" ble_handler
+```
+
+## ntfy alerts
+
+Use `config.ntfy.json` with your device MAC, a unique name per device and your subscribed topics. The example sends battery alerts to `sensor-battery` and temperature and humidity alerts to `room-climate`. Set `BLE_NTFY_TOKEN` to your access token. The sender posts JSON to `https://ntfy.sh/` by default. For a self-hosted server, set `url` to its root URL on each ntfy instance.
+
+Each device's `alerts` list uses numeric fields and units from its translated payload. A high alert fires at or above the threshold and rearms below the threshold minus hysteresis. A low alert fires at or below the threshold and rearms above the threshold plus hysteresis. Hysteresis defaults to zero.
+
+The example alerts at 30 °C and rearms below 29 °C. Humidity alerts fire at 70% and rearm below 65%. The battery alert fires at 15% or lower and rearms above 20%. Each rule sends one notification per episode. Active alerts are held in memory, so a reading that triggers a rule after restart sends a new notification.
+
+```sh
+python3 src/main.py -c config.ntfy.json
 ```
 
 ## Running the program

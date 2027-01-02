@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 _DECODERS: dict[str, type[Decoder]] = {}
-_SENDERS: dict[str, Sender] = {}
+_SENDERS: dict[str, Callable[[], Sender]] = {}
 _TRANSLATORS: dict[str, tuple[str, Translator]] = {}
 _WORKERS: dict[str, SenderWorker] = {}
 DecoderClass = TypeVar("DecoderClass", bound=type[Decoder])
@@ -39,7 +39,7 @@ def register_decoder(name: str) -> Callable[[DecoderClass], DecoderClass]:
 
 def register_sender(name: str) -> Callable[[type[SenderType]], type[SenderType]]:
     def decorator(cls: type[SenderType]) -> type[SenderType]:
-        _SENDERS[name] = cls()
+        _SENDERS[name] = cls
         return cls
 
     return decorator
@@ -64,12 +64,13 @@ def get_decoder(name: str) -> type[Decoder]:
         )
 
 
-def get_sender(name: str) -> Sender:
-    if name in _SENDERS:
-        return _SENDERS[name]
-    else:
-        options = ", ".join(f'"{k}"' for k in _SENDERS)
-        raise KeyError(f'Sender "{name}" is not available. Possible options: {options}')
+def get_sender(name: str, config: dict) -> Callable[[], Sender]:
+    if not isinstance(config, dict):
+        raise ValueError(f"Sender {name!r} requires an object")
+    sender_type = config.get("type", name)
+    if not isinstance(sender_type, str) or sender_type not in _SENDERS:
+        raise ValueError(f"Sender {name!r} has unknown type {sender_type!r}")
+    return _SENDERS[sender_type]
 
 
 def get_translator(name: str, source: str) -> Translator:
@@ -98,7 +99,7 @@ def get_decoders() -> dict[str, type[Decoder]]:
     return _DECODERS
 
 
-def get_senders() -> dict[str, Sender]:
+def get_senders() -> dict[str, Callable[[], Sender]]:
     return _SENDERS
 
 
@@ -135,11 +136,10 @@ def setup_senders(config: dict) -> None:
         raise RuntimeError("Senders are already running")
 
     try:
-        for sender_name, sender in _SENDERS.items():
-            if sender_name not in config:
-                continue
-
-            options = config[sender_name].copy()
+        for sender_name, settings in config.items():
+            sender = get_sender(sender_name, settings)()
+            options = settings.copy()
+            options.pop("type", None)
             worker = SenderWorker(
                 sender_name,
                 sender,

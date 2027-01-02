@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from utils.device import Device
+from utils.plugin_manager import get_sender
 
 
 class Config:
@@ -10,6 +11,9 @@ class Config:
             self.config = json.load(f)
 
     def get_devices(self) -> dict[str, Device]:
+        for name, settings in self.config["senders"].items():
+            get_sender(name, settings)
+
         self.devices = {
             mac: Device(mac, subconfig)
             for mac, subconfig in self.config["devices"].items()
