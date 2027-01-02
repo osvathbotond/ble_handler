@@ -3,6 +3,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 from signal import SIGINT, SIGTERM, signal
 from threading import Event, Thread
+from time import monotonic
 from types import FrameType
 
 from decoders._abc import Decoder
@@ -39,6 +40,11 @@ class Main:
         self.config = Config(config_path)
         self.devices = self.config.get_devices()
 
+    def check_silence(self) -> None:
+        now = monotonic()
+        for device in self.devices.values():
+            device.check_silence(now)
+
     def le_advertise_packet_handler(
         self, mac: str, adv_type: int, data: bytes, rssi: int
     ) -> None:
@@ -54,7 +60,17 @@ class Main:
     def main(self, stop_event: Event | None = None) -> int:
         try:
             setup_senders(self.config.config["senders"])
-            scan(self.le_advertise_packet_handler, stop_event, self.devices.keys())
+            options = {}
+            for device in self.devices.values():
+                if device.silence_sender is not None:
+                    device.reset_silence()
+                    options["check_silence"] = self.check_silence
+            scan(
+                self.le_advertise_packet_handler,
+                stop_event,
+                self.devices.keys(),
+                **options,
+            )
         except KeyboardInterrupt:
             pass
         finally:

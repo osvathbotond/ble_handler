@@ -140,6 +140,20 @@ Each device's `alerts` list uses numeric fields and units from its translated pa
 
 The example alerts at 30 °C and rearms below 29 °C. Humidity alerts fire at 70% and rearm below 65%. The battery alert fires at 15% or lower and rearms above 20%. Each rule sends one notification per episode. Active alerts are held in memory, so a reading that triggers a rule after restart sends a new notification.
 
+To detect missing readings, add `monitoring` alongside a device's `senders`. The silence rule references a top-level sender that supports alerts, such as ntfy, and works independently of the device's translators and measurement alerts. For example, this sends a notification after five minutes of silence.
+
+```json
+{
+    "monitoring": {
+        "silence": {"sender": "battery", "timeout_seconds": 300}
+    }
+}
+```
+
+The timer starts when scanning begins and resets on every successfully decoded packet, including duplicates. The gateway queues one notification per silent period. A new reading rearms the timer.
+
+For local monitoring, `print` writes the device name and alert to standard output. The `nothing` sender accepts and discards alerts.
+
 ```sh
 python3 src/main.py -c config.ntfy.json
 ```
@@ -168,4 +182,6 @@ Decoders can define an optional static method `dedup_key(reading)` that returns 
 The PVVX decoder in `src/decoders/pvvx.py` uses the measurement counter as its key for both the native implementation in `src_cpp/decoders/_pvvx_data_cpp.cpp` and the Python fallback in `src/decoders/_pvvx_data_py.py`.
 
 Add sender plugins under `src/senders/`. The gateway builds the payload once before enqueueing it using the configured translator or `reading.to_json(context.name)`. Implement `send_message(name, settings, payload)` with a dictionary as the third argument. For bulk delivery, `send_batch(batch)` receives a list of those same triples. Raise an exception to trigger retries or `PermanentDeliveryError` from `senders._abc` to skip an undeliverable payload.
+
+To support monitoring, override `send_alert(name, alert)`. A silence alert contains `{"type": "silence", "seconds": 300}` for a five-minute timeout. Alerts share the sender's queue, retry policy and snapshot. The worker delivers each alert separately and preserves queue order across measurement batches.
 

@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from senders.http import HttpSender
 from translators import ReadingContext
@@ -36,6 +36,34 @@ class SnapshotTests(unittest.TestCase):
         return [
             r["payload"]["id"] for r in json.loads(self.path.read_bytes())["pending"]
         ]
+
+    def test_mixed_snapshot_replays_alert_separately_and_in_order(self):
+        alert = {"type": "silence", "seconds": 30}
+        self.submit(1)
+        self.worker.enqueue("room", {}, alert, kind="alert")
+        self.submit(2)
+        records = [item.to_record() for item in self.worker.queue]
+        self.assertEqual(records[1]["kind"], "alert")
+        self.worker.snapshot.save(records)
+
+        receiver = Mock()
+        restored = SenderWorker(
+            "http", receiver, batch={"size": 3}, snapshot=self.config
+        )
+        restored.start()
+        restored.stop()
+        self.assertEqual(
+            [
+                c
+                for c in receiver.method_calls
+                if c[0] in ("send_batch", "send_alert", "send_message")
+            ],
+            [
+                call.send_batch([("room", {"topic": "kitchen"}, {"id": "1"})]),
+                call.send_alert("room", alert),
+                call.send_batch([("room", {"topic": "kitchen"}, {"id": "2"})]),
+            ],
+        )
 
     def test_invalid_configuration(self):
         for config in (
@@ -81,6 +109,9 @@ class SnapshotTests(unittest.TestCase):
             json.dumps({**document, "sender_id": "file"}).encode(),
             json.dumps({**document, "pending": [entry] * 1001}).encode(),
             json.dumps({**document, "pending": [{"name": "room"}]}).encode(),
+            json.dumps(
+                {**document, "pending": [{**entry, "kind": "unknown"}]}
+            ).encode(),
             json.dumps(
                 {
                     **document,

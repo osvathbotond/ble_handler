@@ -8,7 +8,7 @@ from threading import TIMEOUT_MAX, Condition, Event, Thread
 from time import monotonic
 
 from decoders._abc import Reading
-from senders._abc import Batch, PermanentDeliveryError, Sender
+from senders._abc import PermanentDeliveryError, Sender
 from translators import ReadingContext, Translator
 from utils.queue_snapshot import QueueSnapshot
 
@@ -32,9 +32,13 @@ class PendingReading:
     settings: dict
     payload: dict
     queued_at: float
+    kind: str = "reading"
 
     def to_record(self) -> dict:
-        return {"name": self.name, "settings": self.settings, "payload": self.payload}
+        record = {"name": self.name, "settings": self.settings, "payload": self.payload}
+        if self.kind == "alert":
+            record["kind"] = self.kind
+        return record
 
 
 class SenderWorker:
@@ -126,27 +130,33 @@ class SenderWorker:
             payload = build_payload(reading, context, translator)
             if not isinstance(payload, dict):
                 raise TypeError("Expected a dictionary payload")
-            pending = PendingReading(context.name, settings, payload, monotonic())
+        except Exception:
+            logger.exception("%s failed to prepare %s", self.name, context.name)
+            return
+        self.enqueue(context.name, settings, payload)
+
+    def enqueue(
+        self, name: str, settings: dict, payload: dict, *, kind: str = "reading"
+    ) -> bool:
+        pending = PendingReading(name, settings, payload, monotonic(), kind)
+        try:
             record = pending.to_record()
             if json.loads(json.dumps(record, allow_nan=False)) != record:
                 raise ValueError("Reading changes during JSON round trip")
         except Exception:
-            logger.exception("%s failed to prepare %s", self.name, context.name)
-            return
+            logger.exception("%s failed to prepare %s", self.name, name)
+            return False
 
         with self.ready:
             if self.stopping.is_set():
-                logger.warning(
-                    "%s stopped, dropped %s reading", self.name, context.name
-                )
-                return
+                logger.warning("%s stopped, dropped %s reading", self.name, name)
+                return False
             if len(self.queue) >= self.queue_limit:
-                logger.warning(
-                    "%s queue full, dropped %s reading", self.name, context.name
-                )
-                return
+                logger.warning("%s queue full, dropped %s reading", self.name, name)
+                return False
             self.queue.append(pending)
             self.ready.notify()
+            return True
 
     def checkpoint(self, records: list[dict], *, final: bool = False) -> None:
         if self.snapshot is None:
@@ -199,7 +209,11 @@ class SenderWorker:
                     if retry_at is not None:
                         timeout = retry_at - now
                     elif size:
-                        if self.restored_count or size >= (self.batch_size or 1):
+                        if (
+                            self.restored_count
+                            or size >= (self.batch_size or 1)
+                            or any(item.kind == "alert" for item in self.queue)
+                        ):
                             return True
                         timeout = self.queue[0].queued_at + self.batch_timeout - now
                     if timeout is not None and timeout <= 0:
@@ -225,21 +239,36 @@ class SenderWorker:
                 self.clear_pending = self.has_snapshot or bool(self.save_retry_at)
                 self.next_threshold = self.snapshot.threshold
 
-    def deliveries(self, *, final: bool = False) -> Iterator[Batch]:
+    def deliveries(self, *, final: bool = False) -> Iterator[list[PendingReading]]:
         limit = self.batch_size or 1
         with self.ready:
             pending = list(self.queue) if final else list(islice(self.queue, limit))
-        batch: Batch = [(item.name, item.settings, item.payload) for item in pending]
-        size = limit if self.bulk else 1
-        for start in range(0, len(batch), size):
-            yield batch[start : start + size]
+        batch: list[PendingReading] = []
+        for item in pending:
+            if item.kind == "alert" or not self.bulk:
+                if batch:
+                    yield batch
+                    batch = []
+                yield [item]
+                continue
+            batch.append(item)
+            if len(batch) == limit:
+                yield batch
+                batch = []
+        if batch:
+            yield batch
 
-    def deliver(self, batch: Batch, *, retry_delay: int | None) -> bool:
+    def deliver(self, batch: list[PendingReading], *, retry_delay: int | None) -> bool:
+        first = batch[0]
         try:
-            if self.bulk:
-                self.sender.send_batch(batch)
+            if first.kind == "alert":
+                self.sender.send_alert(first.name, first.payload)
+            elif self.bulk:
+                self.sender.send_batch(
+                    [(item.name, item.settings, item.payload) for item in batch]
+                )
             else:
-                self.sender.send_message(*batch[0])
+                self.sender.send_message(first.name, first.settings, first.payload)
         except PermanentDeliveryError:
             logger.exception("%s rejected %d readings", self.name, len(batch))
         except Exception:

@@ -12,3 +12,6 @@ class NothingSender(Sender):
 
     def send_message(self, name: str, settings: dict, payload: dict) -> None:
         return
+
+    def send_alert(self, name: str, alert: dict) -> None:
+        return

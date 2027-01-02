@@ -69,6 +69,8 @@ def scan(
     handler: Callable[[str, int, bytes, int], None],
     stop_event: Event | None = None,
     mac_addr: Collection[str] | None = None,
+    *,
+    check_silence: Callable[[], None] | None = None,
 ) -> None:
     if stop_event is not None and stop_event.is_set():
         return
@@ -88,7 +90,11 @@ def scan(
             sock.setsockopt(bluez.SOL_HCI, bluez.HCI_FILTER, event_filter)
             logger.info("Started BLE scan on hci0")
             while stop_event is None or not stop_event.is_set():
-                if stop_event is not None and not select([sock], [], [], 0.5)[0]:
+                if check_silence is not None:
+                    check_silence()
+                if (stop_event is not None or check_silence is not None) and not select(
+                    [sock], [], [], 0.5
+                )[0]:
                     continue
 
                 # Three header bytes plus up to 255 bytes of event parameters.
