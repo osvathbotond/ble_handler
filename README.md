@@ -7,7 +7,7 @@ The program requires `python3` with `pip`, `libbluetooth-dev` fir the bluetooth 
 - paho-mqtt (optional): To send messages over mqtt
 - pybind11 (optional): To build the optionel c++ python binding(s). Without building it, the code will fall back to pure python implementation.
 
-Finally, the `build.sh` can build the optional c++ python binding(s).
+Run `./build_cpp.sh` from the repository root to compile the optional C++ extensions into `src/`. For a new extension, mirror its Python module path under `src_cpp/` and add the path without `.cpp` to the module list in `build_cpp.sh`. Shared headers can go in `src_cpp/include/`. Pass an output directory to write the compiled modules there instead.
 
 ## Running the tests
 
@@ -20,11 +20,11 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 The suite always exercises the Python decoder. With `pybind11` installed, build the C++ extension and rerun the suite to exercise both decoders.
 
 ```bash
-./build.sh
+./build_cpp.sh
 ```
 
 ## Docker container (optional)
-The Docker image uses Python 3.13 on Debian Bookworm slim. The build stage compiles PyBluez and the C++ decoder for the target architecture. The runtime stage contains the app, Python packages, and shared libraries.
+The Docker image uses Python 3.13 on Debian Bookworm slim. The dependencies stage installs Python packages including PyBluez. The extensions stage compiles the C++ modules for the target architecture. Docker can reuse that stage when only Python files or configuration change.
 
 On a Raspberry Pi 4, 5, or Zero 2 W, build on the device to match its OS architecture automatically. Use `linux/arm64` for a 64-bit OS or `linux/arm/v7` for a 32-bit ARMv7 OS when cross-building with Docker Buildx.
 
@@ -165,7 +165,7 @@ Add a public module in `src/decoders/` and register the decoder class with `@reg
 
 Decoders can define an optional static method `dedup_key(reading)` that returns a hashable measurement key. Each device skips consecutive readings with the same key. Returning `None` forwards the reading and resets the comparison. A decoder without this method forwards every reading.
 
-The PVVX decoder in `src/decoders/pvvx.py` uses the measurement counter as its key for both the native implementation in `src/cpp/pvvx_data.cpp` and the Python fallback in `src/decoders/_pvvx_data_py.py`.
+The PVVX decoder in `src/decoders/pvvx.py` uses the measurement counter as its key for both the native implementation in `src_cpp/decoders/_pvvx_data_cpp.cpp` and the Python fallback in `src/decoders/_pvvx_data_py.py`.
 
 Add sender plugins under `src/senders/`. The gateway builds the payload once before enqueueing it using the configured translator or `reading.to_json(context.name)`. Implement `send_message(name, settings, payload)` with a dictionary as the third argument. For bulk delivery, `send_batch(batch)` receives a list of those same triples. Raise an exception to trigger retries or `PermanentDeliveryError` from `senders._abc` to skip an undeliverable payload.
 
