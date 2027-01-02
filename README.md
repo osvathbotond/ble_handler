@@ -72,7 +72,7 @@ By default, each sender delivers readings immediately. To enable batching, add a
 
 The worker sends a batch when it reaches `size` or when `timeout_seconds` elapses from the first reading, whichever comes first. It also flushes a partial batch on clean shutdown. The defaults are 10 readings and 30 seconds. Use a positive integer size and a positive timeout in seconds.
 
-Each worker retries failed deliveries in order, waiting 1, 2, 4, 8, 16, 32 and then 60 seconds between attempts. Each retry selects the oldest pending readings up to the batch size, including new arrivals if space permits. New readings can fill the 1,000-slot memory queue during retries. Once full, the worker drops new arrivals. Shutdown interrupts retry waits and attempts to flush queued readings. Retrying a partially delivered batch can duplicate records.
+Each worker retries failed deliveries in order, waiting 1, 2, 4, 8, 16, 32 and then 60 seconds between attempts. Each retry selects the oldest pending readings up to the batch size, including new arrivals if space permits. Set `queue_limit` in a sender's top-level settings to a positive integer. The default is 1,000 pending readings per sender, including those in flight. Once full, the worker drops new arrivals. Shutdown interrupts retry waits and attempts to flush queued readings. Retrying a partially delivered batch can duplicate records.
 
 Each batch entry contains the device name, its sender settings, and the payload dictionary. HTTP posts one JSON array, MongoDB uses `insert_many()`, and InfluxDB submits a list of points in one write call. The file sender groups readings by filename and writes one block of newline-delimited JSON per file.
 
@@ -84,6 +84,7 @@ To persist pending readings, add a `snapshot` object to the sender's top-level s
 
 ```json
 {
+  "queue_limit": 12000,
   "snapshot": {
     "path": "/var/lib/ble_handler/http.json",
     "threshold": 50
@@ -91,9 +92,9 @@ To persist pending readings, add a `snapshot` object to the sender's top-level s
 }
 ```
 
-The worker saves the whole pending queue at 50, 100, 150 readings and so on. The threshold defaults to 50 and accepts integers from 1 through 1,000. A jump across several thresholds produces one save. The worker verifies the new file before replacing the old one, retries failed writes after five seconds, and deletes the file when the queue drains. An arrival during retry backoff can trigger a save without shortening the backoff. A send already in progress can delay a save.
+The worker saves the whole pending queue at 50, 100, 150 readings and so on. The threshold defaults to 50 and accepts integers from 1 through the sender's queue limit. A jump across several thresholds produces one save. The worker verifies the new file before replacing the old one, retries failed writes after five seconds, and deletes the file when the queue drains. An arrival during retry backoff can trigger a save without shortening the backoff. A send already in progress can delay a save.
 
-On startup, the worker validates the snapshot and immediately replays saved readings oldest first. An invalid file stops startup and stays in place. A sudden reboot can lose readings added since the last save. A partially delivered snapshot can replay accepted readings, so use stable measurement IDs and deduplicate them at the receiver.
+On startup, the worker validates the snapshot and immediately replays saved readings oldest first. An invalid file or a snapshot larger than the configured queue limit stops startup and stays in place. A sudden reboot can lose readings added since the last save. A partially delivered snapshot can replay accepted readings, so use stable measurement IDs and deduplicate them at the receiver.
 
 On clean shutdown, senders share an eight-second delivery budget. HTTP caps each new request timeout by the remaining budget. A sender with snapshots enabled makes one final pass, stopping at the first temporary failure or when the budget expires, then saves any remaining readings regardless of the threshold. A request already in progress can outlast the deadline. Without snapshots, undelivered readings are lost on exit.
 

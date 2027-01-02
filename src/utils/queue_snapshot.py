@@ -36,8 +36,12 @@ class QueueSnapshot:
             ):
                 raise ValueError("invalid version or sender ID")
             records = document.get("pending")
-            if not isinstance(records, list) or not 1 <= len(records) <= self.limit:
+            if not isinstance(records, list) or not records:
                 raise ValueError("invalid pending queue size")
+            if len(records) > self.limit:
+                raise ValueError(
+                    f"{len(records)} pending readings exceed queue_limit {self.limit}"
+                )
             for record in records:
                 if (
                     not isinstance(record, dict)
