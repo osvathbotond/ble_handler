@@ -277,7 +277,7 @@ class SnapshotTests(unittest.TestCase):
         sender.setup({"url": "http://localhost", "timeout": 5})
         sender.set_shutdown_deadline(10)
         with (
-            patch("senders.http.monotonic", side_effect=[8, 10]),
+            patch("senders._json_post.monotonic", side_effect=[8, 10]),
             patch.object(sender, "connection") as connect,
         ):
             sender.post(b"{}")

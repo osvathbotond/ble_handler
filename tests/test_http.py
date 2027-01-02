@@ -29,14 +29,14 @@ class HttpSenderTests(unittest.TestCase):
             handler(MAC, 3, PACKET[:-2] + b"\x02\x00", -53)
 
         with (
-            patch.dict(get_senders(), {"print": PrintSender(), "http": HttpSender()}),
+            patch.dict(get_senders(), {"print": PrintSender, "http": HttpSender}),
             patch("main.load_senders"),
             patch("main.scan", scan),
         ):
             gateway = Main(CONFIG)
             with (
                 patch.dict("os.environ", BLE_HTTP_TOKEN="test-token"),
-                patch("senders.http.HTTPSConnection") as connection,
+                patch("senders._json_post.HTTPSConnection") as connection,
                 patch("senders.print.print") as output,
                 self.assertLogs("utils.sender_worker", "ERROR"),
             ):

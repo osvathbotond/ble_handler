@@ -7,7 +7,7 @@ The program requires `python3` with `pip`, `libbluetooth-dev` fir the bluetooth 
 - paho-mqtt (optional): To send messages over mqtt
 - pybind11 (optional): To build the optionel c++ python binding(s). Without building it, the code will fall back to pure python implementation.
 
-Finally, the `build.sh` can build the optional c++ python binding(s).
+Run `./build_cpp.sh` from the repository root to compile the optional C++ extensions into `src/`. For a new extension, mirror its Python module path under `src_cpp/` and add the path without `.cpp` to the module list in `build_cpp.sh`. Shared headers can go in `src_cpp/include/`. Pass an output directory to write the compiled modules there instead.
 
 ## Running the tests
 
@@ -20,11 +20,11 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 The suite always exercises the Python decoder. With `pybind11` installed, build the C++ extension and rerun the suite to exercise both decoders.
 
 ```bash
-./build.sh
+./build_cpp.sh
 ```
 
 ## Docker container (optional)
-The Docker image uses Python 3.13 on Debian Bookworm slim. The build stage compiles PyBluez and the C++ decoder for the target architecture. The runtime stage contains the app, Python packages, and shared libraries.
+The Docker image uses Python 3.13 on Debian Bookworm slim. The dependencies stage installs Python packages including PyBluez. The extensions stage compiles the C++ modules for the target architecture. Docker can reuse that stage when only Python files or configuration change.
 
 On a Raspberry Pi 4, 5, or Zero 2 W, build on the device to match its OS architecture automatically. Use `linux/arm64` for a 64-bit OS or `linux/arm/v7` for a 32-bit ARMv7 OS when cross-building with Docker Buildx.
 
@@ -48,7 +48,9 @@ python3 src/main.py -d
 Note that `sudo` might be neccessary to have access to the bluetooth of your device.
 
 ## Setting up the `config.json`
-There are two parts of the `config.json` file: `devices` and `senders`. In the `senders` section, you need to set up all of the senders you want to use. In the `devices` section, you need to set up all of your devices. Note that you can different senders for each device.
+Define each destination under the top-level `senders` key. The key names the instance, and `type` selects its plugin. When `type` is omitted, the instance name selects the plugin as before. Each instance has its own worker, queue, retry schedule and optional snapshot file.
+
+Under each device's `senders` key, reference the instance names and set device-specific options such as the translator. For example, `config.ntfy.json` routes readings to two instances of the `ntfy` plugin named `battery` and `climate`.
 
 ## Batching
 
@@ -130,6 +132,18 @@ In Docker, pass the environment variable by name and mount the config.
 docker run --rm --net=host -e BLE_HTTP_TOKEN -v "$PWD/config.http.json:/app/config.json:ro" ble_handler
 ```
 
+## ntfy alerts
+
+Use `config.ntfy.json` with your device MAC, a unique name per device and your subscribed topics. The example sends battery alerts to `sensor-battery` and temperature and humidity alerts to `room-climate`. Set `BLE_NTFY_TOKEN` to your access token. The sender posts JSON to `https://ntfy.sh/` by default. For a self-hosted server, set `url` to its root URL on each ntfy instance.
+
+Each device's `alerts` list uses numeric fields and units from its translated payload. A high alert fires at or above the threshold and rearms below the threshold minus hysteresis. A low alert fires at or below the threshold and rearms above the threshold plus hysteresis. Hysteresis defaults to zero.
+
+The example alerts at 30 °C and rearms below 29 °C. Humidity alerts fire at 70% and rearm below 65%. The battery alert fires at 15% or lower and rearms above 20%. Each rule sends one notification per episode. Active alerts are held in memory, so a reading that triggers a rule after restart sends a new notification.
+
+```sh
+python3 src/main.py -c config.ntfy.json
+```
+
 ## Running the program
 Start the gateway from the repository root or from `/app` in the container.
 ```
@@ -151,7 +165,7 @@ Add a public module in `src/decoders/` and register the decoder class with `@reg
 
 Decoders can define an optional static method `dedup_key(reading)` that returns a hashable measurement key. Each device skips consecutive readings with the same key. Returning `None` forwards the reading and resets the comparison. A decoder without this method forwards every reading.
 
-The PVVX decoder in `src/decoders/pvvx.py` uses the measurement counter as its key for both the native implementation in `src/cpp/pvvx_data.cpp` and the Python fallback in `src/decoders/_pvvx_data_py.py`.
+The PVVX decoder in `src/decoders/pvvx.py` uses the measurement counter as its key for both the native implementation in `src_cpp/decoders/_pvvx_data_cpp.cpp` and the Python fallback in `src/decoders/_pvvx_data_py.py`.
 
 Add sender plugins under `src/senders/`. The gateway builds the payload once before enqueueing it using the configured translator or `reading.to_json(context.name)`. Implement `send_message(name, settings, payload)` with a dictionary as the third argument. For bulk delivery, `send_batch(batch)` receives a list of those same triples. Raise an exception to trigger retries or `PermanentDeliveryError` from `senders._abc` to skip an undeliverable payload.
 

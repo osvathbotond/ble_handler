@@ -97,7 +97,7 @@ class PythonDecoderTests(DecoderCases, unittest.TestCase):
     decoder = _pvvx_data_py
 
 
-@unittest.skipIf(_pvvx_data_cpp is None, "Build the C++ extension with ./build.sh")
+@unittest.skipIf(_pvvx_data_cpp is None, "Build the C++ extension with ./build_cpp.sh")
 class NativeDecoderTests(DecoderCases, unittest.TestCase):
     decoder = _pvvx_data_cpp or _pvvx_data_py
 

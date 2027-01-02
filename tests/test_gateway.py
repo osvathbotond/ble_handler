@@ -26,7 +26,7 @@ class GatewayTests(unittest.TestCase):
         self.slow = Mock()
         self.fast = Mock()
         senders = patch.dict(
-            plugin_manager.get_senders(), slow=self.slow, fast=self.fast
+            plugin_manager.get_senders(), slow=lambda: self.slow, fast=lambda: self.fast
         )
         senders.start()
         self.addCleanup(senders.stop)
@@ -45,6 +45,40 @@ class GatewayTests(unittest.TestCase):
             path.write_text(json.dumps(config))
             with patch("main.load_senders"):
                 self.gateway = Main(path)
+
+    def test_named_instances_retry_independently(self):
+        delivered = Event()
+        self.slow.send_message.side_effect = TimeoutError()
+        self.fast.send_message.side_effect = lambda *args: delivered.set()
+        factory = Mock(side_effect=[self.slow, self.fast])
+        config = self.gateway.config.config
+        config["senders"] = {
+            "slow": {"type": "database", "address": "first"},
+            "fast": {"type": "database", "address": "second"},
+        }
+
+        def scan(handler, stop_event, addresses):
+            handler(MAC, 3, PACKET, -40)
+            self.assertTrue(delivered.wait(3))
+
+        with (
+            patch.dict(plugin_manager.get_senders(), database=factory),
+            patch("main.scan", scan),
+            self.assertLogs("utils.sender_worker", "ERROR"),
+        ):
+            self.gateway.devices = self.gateway.config.get_devices()
+            self.gateway.main()
+
+        self.slow.setup.assert_called_once_with({"address": "first"})
+        self.fast.setup.assert_called_once_with({"address": "second"})
+        self.fast.send_message.assert_called_once()
+        self.slow.teardown.assert_called_once()
+        self.fast.teardown.assert_called_once()
+
+    def test_unknown_sender_type_reports_instance(self):
+        self.gateway.config.config["senders"]["slow"] = {"type": "missing"}
+        with self.assertRaisesRegex(ValueError, "slow.*missing"):
+            self.gateway.config.get_devices()
 
     def test_legacy_receiver_key_reports_migration(self):
         config = {"name": "kitchen", "receiver": "pvvx", "senders": {}}
