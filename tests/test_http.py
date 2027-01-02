@@ -1,11 +1,12 @@
 import json
 import unittest
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 from uuid import UUID
 
 from main import Main
-from senders._abc import Batch
+from senders._abc import Batch, PermanentDeliveryError
 from senders.http import HttpSender
 from senders.print import PrintSender
 from utils.plugin_manager import get_senders
@@ -18,10 +19,13 @@ CONFIG = Path(__file__).resolve().parents[1] / "config.http.json"
 
 class HttpSenderTests(unittest.TestCase):
     def test_gateway_posts_d1_fields_and_reuses_body_on_retry(self):
+        retried = Event()
+
         def scan(handler, stop_event, addresses):
             self.assertEqual(list(addresses), [MAC])
             handler(MAC, 3, PACKET, -53)
             handler(MAC, 3, PACKET, -54)
+            self.assertTrue(retried.wait(3))
             handler(MAC, 3, PACKET[:-2] + b"\x02\x00", -53)
 
         with (
@@ -33,18 +37,20 @@ class HttpSenderTests(unittest.TestCase):
             with (
                 patch.dict("os.environ", BLE_HTTP_TOKEN="test-token"),
                 patch("senders.http.HTTPSConnection") as connection,
-                patch("senders.http.sleep"),
-                patch("builtins.print") as output,
-                self.assertLogs("senders.http", "WARNING"),
+                patch("senders.print.print") as output,
+                self.assertLogs("utils.sender_worker", "ERROR"),
             ):
                 client = connection.return_value
                 response = client.getresponse.return_value.__enter__.return_value
                 response.status = 204
-                client.getresponse.side_effect = [
-                    TimeoutError(),
-                    client.getresponse.return_value,
-                    client.getresponse.return_value,
-                ]
+
+                def get_response():
+                    if client.getresponse.call_count == 1:
+                        raise TimeoutError()
+                    retried.set()
+                    return client.getresponse.return_value
+
+                client.getresponse.side_effect = get_response
                 self.assertEqual(gateway.main(), 0)
                 requests = client.request.call_args_list
 
@@ -82,13 +88,12 @@ class HttpSenderTests(unittest.TestCase):
         kitchen = {"name": "kitchen", "temperature": 21.5}
         office = {"name": "office", "temperature": 19.5}
         batch: Batch = [("kitchen", {}, kitchen), ("office", {}, office)]
-        with (
-            patch.object(
-                sender, "post", side_effect=[TimeoutError(), 204, 200]
-            ) as post,
-            patch("senders.http.sleep"),
-            self.assertLogs("senders.http", "WARNING"),
-        ):
+        with patch.object(
+            sender, "post", side_effect=[TimeoutError(), 204, 200]
+        ) as post:
+            with self.assertRaises(TimeoutError):
+                sender.send_batch(batch)
+            post.assert_called_once()
             sender.send_batch(batch)
             sender.send_batch(batch[:1])
 
@@ -97,27 +102,23 @@ class HttpSenderTests(unittest.TestCase):
         self.assertEqual(json.loads(first), [kitchen, office])
         self.assertEqual(json.loads(partial), [kitchen])
 
-    def test_default_payload_and_retry_limit(self):
+    def test_transient_statuses_raise_after_one_request(self):
         sender = HttpSender()
         sender.setup({"url": "http://localhost:8000/readings", "retries": 1})
         payload = {"name": "sensor", "temperature": -12.34}
-        with (
-            patch.object(sender, "post", side_effect=[429, 503]) as post,
-            patch("senders.http.sleep"),
-            self.assertLogs("senders.http", "WARNING"),
-        ):
-            with self.assertRaisesRegex(RuntimeError, "503"):
-                sender.send_message("sensor", {}, payload)
-        self.assertEqual(post.call_count, 2)
-        self.assertEqual(post.call_args_list[0], post.call_args_list[1])
-        self.assertEqual(json.loads(post.call_args.args[0]), payload)
+        for status in (408, 429, 503):
+            with patch.object(sender, "post", return_value=status) as post:
+                with self.assertRaisesRegex(RuntimeError, str(status)):
+                    sender.send_message("sensor", {}, payload)
+                post.assert_called_once()
+                self.assertEqual(json.loads(post.call_args.args[0]), payload)
 
     def test_does_not_retry_rejected_requests_or_redirects(self):
         sender = HttpSender()
         sender.setup({"url": "https://example.com/measurements"})
         for status in (307, 400, 401, 403):
             with patch.object(sender, "post", return_value=status) as post:
-                with self.assertRaisesRegex(RuntimeError, str(status)):
+                with self.assertRaisesRegex(PermanentDeliveryError, str(status)):
                     sender.send_message("sensor", {}, {"name": "sensor"})
                 post.assert_called_once()
 

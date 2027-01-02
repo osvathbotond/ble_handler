@@ -1,16 +1,13 @@
 import json
-import logging
 import os
 from contextlib import closing
-from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from http.client import HTTPConnection, HTTPSConnection
 from math import isfinite
-from time import sleep
+from time import monotonic
 from urllib.parse import urlsplit
 
 from senders._abc import Batch, PermanentDeliveryError, Sender
 from utils.plugin_manager import register_sender
-
-logger = logging.getLogger(__name__)
 
 
 @register_sender("http")
@@ -29,11 +26,9 @@ class HttpSender(Sender):
             self.path += "?" + url.query
 
         self.timeout = config.get("timeout", 5)
-        self.retries = config.get("retries", 2)
+        self.shutdown_deadline: float | None = None
         if not isfinite(self.timeout) or self.timeout <= 0:
             raise ValueError("HTTP timeout must be a positive number of seconds")
-        if type(self.retries) is not int or not 0 <= self.retries <= 5:
-            raise ValueError("HTTP retries must be an integer from 0 to 5")
 
         self.headers = {"Content-Type": "application/json"}
         if "token_env" in config:
@@ -48,45 +43,37 @@ class HttpSender(Sender):
     def teardown(self) -> None:
         self.headers = {}
 
+    def set_shutdown_deadline(self, deadline: float) -> None:
+        self.shutdown_deadline = deadline
+
     def post(self, body: bytes) -> int:
+        timeout = self.timeout
+        if self.shutdown_deadline is not None:
+            timeout = min(timeout, self.shutdown_deadline - monotonic())
+            if timeout <= 0:
+                raise TimeoutError("Shutdown delivery deadline expired")
         with closing(
-            self.connection(self.host, self.port, timeout=self.timeout)
+            self.connection(self.host, self.port, timeout=timeout)
         ) as connection:
             connection.request("POST", self.path, body, self.headers)
             with connection.getresponse() as response:
                 return response.status
 
     def send_message(self, name: str, settings: dict, payload: dict) -> None:
-        self.send_payload(payload, name)
+        self.send_payload(payload)
 
     def send_batch(self, batch: Batch) -> None:
         payloads = [payload for _, _, payload in batch]
-        self.send_payload(payloads, f"batch of {len(batch)} readings")
+        self.send_payload(payloads)
 
-    def send_payload(self, payload: dict | list[dict], description: str) -> None:
-        # Serialize once so retries reuse the same records and measurement IDs.
+    def send_payload(self, payload: dict | list[dict]) -> None:
         try:
             body = json.dumps(payload, allow_nan=False).encode()
         except (TypeError, ValueError) as exc:
             raise PermanentDeliveryError("Invalid HTTP payload") from exc
-        for attempt in range(self.retries + 1):
-            try:
-                status = self.post(body)
-            except (OSError, HTTPException):
-                if attempt == self.retries:
-                    raise
-            else:
-                if 200 <= status < 300:
-                    return
-                retryable = status in (408, 429) or 500 <= status < 600
-                if not retryable:
-                    raise PermanentDeliveryError(
-                        f"HTTP sender received status {status}"
-                    )
-                if attempt == self.retries:
-                    raise RuntimeError(f"HTTP sender received status {status}")
-
-            logger.warning(
-                "Retrying HTTP for %s (attempt %d)", description, attempt + 2
-            )
-            sleep(2**attempt)
+        status = self.post(body)
+        if 200 <= status < 300:
+            return
+        if status in (408, 429) or 500 <= status < 600:
+            raise RuntimeError(f"HTTP sender received status {status}")
+        raise PermanentDeliveryError(f"HTTP sender received status {status}")

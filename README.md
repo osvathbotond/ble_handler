@@ -72,11 +72,30 @@ By default, each sender delivers readings immediately. To enable batching, add a
 
 The worker sends a batch when it reaches `size` or when `timeout_seconds` elapses from the first reading, whichever comes first. It also flushes a partial batch on clean shutdown. The defaults are 10 readings and 30 seconds. Use a positive integer size and a positive timeout in seconds.
 
-Each worker retries failed deliveries in order, waiting 1, 2, 4, 8, 16, 32 and then 60 seconds between attempts. New readings can fill the 1,000-slot memory queue during retries. Once full, the worker drops new arrivals. Shutdown interrupts retry waits and attempts to flush queued readings. Failed deliveries during shutdown are lost. Retrying a partially delivered batch can duplicate records.
+Each worker retries failed deliveries in order, waiting 1, 2, 4, 8, 16, 32 and then 60 seconds between attempts. Each retry selects the oldest pending readings up to the batch size, including new arrivals if space permits. New readings can fill the 1,000-slot memory queue during retries. Once full, the worker drops new arrivals. Shutdown interrupts retry waits and attempts to flush queued readings. Retrying a partially delivered batch can duplicate records.
 
 Each batch entry contains the device name, its sender settings, and the payload dictionary. HTTP posts one JSON array, MongoDB uses `insert_many()`, and InfluxDB submits a list of points in one write call. The file sender groups readings by filename and writes one block of newline-delimited JSON per file.
 
 For senders using the default `send_batch(batch)`, the worker calls `send_message()` for each entry and retries failed readings individually. MQTT uses this behavior to preserve individual messages and topics. Print also uses it to keep one reading per line. If you enable batching for a sender that uses this default, the gateway warns at startup that it will buffer readings and send them individually.
+
+## Queue snapshots
+
+To persist pending readings, add a `snapshot` object to the sender's top-level settings. Use a unique file path in a writable directory that survives restarts. The temperature Compose setup mounts `./state` at `/var/lib/ble_handler`.
+
+```json
+{
+  "snapshot": {
+    "path": "/var/lib/ble_handler/http.json",
+    "threshold": 50
+  }
+}
+```
+
+The worker saves the whole pending queue at 50, 100, 150 readings and so on. The threshold defaults to 50 and accepts integers from 1 through 1,000. A jump across several thresholds produces one save. The worker verifies the new file before replacing the old one, retries failed writes after five seconds, and deletes the file when the queue drains. An arrival during retry backoff can trigger a save without shortening the backoff. A send already in progress can delay a save.
+
+On startup, the worker validates the snapshot and immediately replays saved readings oldest first. An invalid file stops startup and stays in place. A sudden reboot can lose readings added since the last save. A partially delivered snapshot can replay accepted readings, so use stable measurement IDs and deduplicate them at the receiver.
+
+On clean shutdown, senders share an eight-second delivery budget. HTTP caps each new request timeout by the remaining budget. A sender with snapshots enabled makes one final pass, stopping at the first temporary failure or when the budget expires, then saves any remaining readings regardless of the threshold. A request already in progress can outlast the deadline. Without snapshots, undelivered readings are lost on exit.
 
 ## HTTP sender
 
@@ -90,13 +109,13 @@ PVVX sends raw integers by default. For example, 26.08 °C and 49.98% appear as 
 
 Set `"translator": "pvvx_minimal"` in a device's sender settings for the original five fields. This format uses `temperature` in °C, `humidity` in percent, `battery` in percent, `name`, and `timestamp`. The print examples use this translator.
 
-To add a translator, put a Python module in `src/translators/` and register a function with `@register_translator("name", source="pvvx")` from `utils.plugin_manager`. The function takes `(reading, context)` and returns the complete JSON-compatible dictionary. The gateway checks the source decoder at startup and calls the translator once per reading in the sender worker, before any retries.
+To add a translator, put a Python module in `src/translators/` and register a function with `@register_translator("name", source="pvvx")` from `utils.plugin_manager`. The function takes `(reading, context)` and returns the complete JSON-compatible dictionary. The gateway checks the source decoder at startup and calls the translator once per reading on the BLE scan thread before enqueueing it. Sender settings and payloads must round-trip through JSON without changing values. If preparation or validation fails, the gateway logs the error and skips that reading for the affected sender.
 
 The immutable `ReadingContext` from `translators` contains the configured device's `mac` and `name` and the reading's `measurement_id`. The gateway generates this UUID once per accepted reading and shares the context across senders.
 
 The `pvvx_d1` translator returns the five measurement fields plus `mac_address` and `id` from the context. Remove the old `include_metadata` setting and select just `"translator": "pvvx_d1"` for the complete D1 record, as in `config.http.json`.
 
-The default timeout is five seconds. Network failures and HTTP 408, 429 and 5xx responses trigger up to two retries with the same JSON body. Set `retries` from 0 to 5. Any 2xx response confirms delivery. After these attempts fail, the worker retries the same payload. Other HTTP statuses and invalid JSON payloads are permanent failures.
+The default timeout is five seconds. Each attempt makes one HTTP request. The worker retries network failures and HTTP 408, 429 and 5xx responses. The legacy HTTP `retries` option is ignored. Any 2xx response confirms delivery. Other HTTP statuses and invalid JSON payloads are permanent failures.
 
 With `BLE_HTTP_TOKEN` exported in your shell, run the configured sender locally.
 
@@ -133,5 +152,5 @@ Decoders can define an optional static method `dedup_key(reading)` that returns 
 
 The PVVX decoder in `src/decoders/pvvx.py` uses the measurement counter as its key for both the native implementation in `src/cpp/pvvx_data.cpp` and the Python fallback in `src/decoders/_pvvx_data_py.py`.
 
-Add sender plugins under `src/senders/`. The worker builds the payload once using the configured translator or `reading.to_json(context.name)`. Implement `send_message(name, settings, payload)` with a dictionary as the third argument. For bulk delivery, `send_batch(batch)` receives a list of those same triples. Raise an exception to trigger retries or `PermanentDeliveryError` from `senders._abc` to skip an undeliverable payload.
+Add sender plugins under `src/senders/`. The gateway builds the payload once before enqueueing it using the configured translator or `reading.to_json(context.name)`. Implement `send_message(name, settings, payload)` with a dictionary as the third argument. For bulk delivery, `send_batch(batch)` receives a list of those same triples. Raise an exception to trigger retries or `PermanentDeliveryError` from `senders._abc` to skip an undeliverable payload.
 

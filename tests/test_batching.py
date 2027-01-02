@@ -1,14 +1,14 @@
 import json
 import unittest
 from importlib.util import find_spec
-from threading import Event
+from threading import Condition, Event, Lock
 from unittest.mock import Mock, patch
 
-from senders._abc import Batch
+from senders._abc import Batch, PermanentDeliveryError
 from senders.file import FileSender
 from senders.print import PrintSender
 from translators import ReadingContext
-from utils.sender_worker import SenderWorker, build_payload
+from utils.sender_worker import PendingReading, SenderWorker, build_payload
 
 
 class BatchingTests(unittest.TestCase):
@@ -30,6 +30,77 @@ class BatchingTests(unittest.TestCase):
             build_payload(self.reading, self.context), {"temperature": 21.5}
         )
         self.reading.to_json.assert_called_once_with("kitchen")
+
+    def test_submission_prepares_outside_lock_and_rejects_lossy_json(self):
+        worker = SenderWorker("test", self.sender)
+        lock = Lock()
+        worker.ready = Condition(lock)
+
+        def translate(reading, context):
+            self.assertFalse(lock.locked())
+            return {"id": context.measurement_id}
+
+        worker.submit({"topic": "kitchen"}, self.reading, self.context, translate)
+        self.assertEqual(worker.queue[0].payload, {"id": "id"})
+        with self.assertLogs("utils.sender_worker", "ERROR") as logs:
+            for payload in (
+                {"data": b"raw"},
+                {"data": (1, 2)},
+                {"value": float("nan")},
+            ):
+                worker.submit(
+                    {}, self.reading, self.context, Mock(return_value=payload)
+                )
+            worker.submit({1: "topic"}, self.reading, self.context)
+        self.assertEqual(len(logs.output), 4)
+        self.assertEqual(len(worker.queue), 1)
+
+    def test_pending_queue_round_trip_during_backoff(self):
+        worker = SenderWorker("test", self.sender, batch={"size": 2})
+        translator = Mock(
+            side_effect=lambda reading, context: {"id": context.measurement_id}
+        )
+
+        def submit(number):
+            context = ReadingContext("sensor", f"room-{number}", str(number))
+            worker.submit(
+                {"topic": f"sensor/{number}"}, self.reading, context, translator
+            )
+
+        submit(0)
+        submit(1)
+        self.sender.send_batch.side_effect = [TimeoutError(), None]
+        snapshot = ""
+
+        def capture_during_backoff(delay):
+            nonlocal snapshot
+            submit(2)
+            with worker.ready:
+                snapshot = json.dumps([item.to_record() for item in worker.queue])
+            worker.stopping.set()
+            return False
+
+        with (
+            patch.object(worker, "wait_for_retry", side_effect=capture_during_backoff),
+            self.assertLogs("utils.sender_worker", "ERROR"),
+        ):
+            worker.run()
+
+        records = json.loads(snapshot)
+        self.assertEqual(len(records), 3)
+        self.assertEqual(set(records[0]), {"name", "settings", "payload"})
+        receiver = Mock()
+        restored = SenderWorker("test", receiver, batch={"size": 2})
+        restored.queue.extend(
+            PendingReading(**record, queued_at=0) for record in records
+        )
+        restored.start()
+        restored.stop()
+        first, second = [call.args[0] for call in receiver.send_batch.call_args_list]
+        self.assertEqual(first, self.sender.send_batch.call_args_list[0].args[0])
+        self.assertEqual(second, [("room-2", {"topic": "sensor/2"}, {"id": "2"})])
+        self.assertEqual(translator.call_count, 3)
+        self.reading.to_json.assert_not_called()
 
     def test_timeout_flushes_while_idle(self):
         delivered = Event()
@@ -65,10 +136,16 @@ class BatchingTests(unittest.TestCase):
 
     def test_new_readings_do_not_reset_deadline(self):
         worker = SenderWorker("test", self.sender, batch={"timeout_seconds": 10})
-        for _ in range(3):
-            worker.submit({}, self.reading, self.context)
-        worker.queue.put(None)
-        with patch("utils.sender_worker.monotonic", side_effect=[0, 5, 10, 11, 12]):
+
+        def send(batch):
+            if not worker.stopping.is_set():
+                worker.submit({}, self.reading, self.context)
+                worker.stopping.set()
+
+        with patch("utils.sender_worker.monotonic", side_effect=[0, 5, 10, 11]):
+            for _ in range(2):
+                worker.submit({}, self.reading, self.context)
+            self.sender.send_batch.side_effect = send
             worker.run()
         sizes = [len(call.args[0]) for call in self.sender.send_batch.call_args_list]
         self.assertEqual(sizes, [2, 1])
@@ -92,11 +169,16 @@ class BatchingTests(unittest.TestCase):
 
     def test_retries_same_reading_with_capped_backoff_before_next_reading(self):
         worker = SenderWorker("test", self.sender)
-        self.sender.send_message.side_effect = [OSError("offline")] * 8 + [None, None]
+
+        def send(*args):
+            if self.sender.send_message.call_count <= 8:
+                raise OSError("offline")
+            worker.stopping.set()
+
+        self.sender.send_message.side_effect = send
         worker.submit({}, self.reading, self.context)
         worker.submit({}, self.reading, self.context)
-        worker.queue.put(None)
-        with patch.object(worker.stopping, "wait", return_value=False) as wait:
+        with patch.object(worker, "wait_for_retry", return_value=True) as wait:
             with self.assertLogs("utils.sender_worker", "ERROR"):
                 worker.run()
         self.assertEqual(
@@ -105,18 +187,73 @@ class BatchingTests(unittest.TestCase):
         self.assertEqual(self.reading.to_json.call_count, 2)
         self.assertEqual(self.sender.send_message.call_count, 10)
 
-    def test_batch_retry_keeps_original_entries(self):
-        worker = SenderWorker("test", self.sender, batch={"size": 2})
-        self.sender.send_batch.side_effect = [TimeoutError(), None]
-        for _ in range(2):
-            worker.submit({}, self.reading, self.context)
-        worker.queue.put(None)
-        with patch.object(worker.stopping, "wait", return_value=False):
+    def test_batch_grows_during_backoff_up_to_limit(self):
+        worker = SenderWorker(
+            "test", self.sender, batch={"size": 3, "timeout_seconds": 1}
+        )
+        translator = Mock(
+            side_effect=lambda reading, context: {"id": context.measurement_id}
+        )
+
+        def submit(number):
+            context = ReadingContext(
+                mac="sensor", name="kitchen", measurement_id=str(number)
+            )
+            worker.submit({}, self.reading, context, translator)
+
+        def wait(delay):
+            submit(2)
+            submit(3)
+            self.assertEqual(self.sender.send_batch.call_count, 1)
+            return True
+
+        def send(batch):
+            if self.sender.send_batch.call_count == 1:
+                raise TimeoutError()
+            worker.stopping.set()
+
+        self.sender.send_batch.side_effect = send
+        with patch("utils.sender_worker.monotonic", return_value=0):
+            submit(0)
+            submit(1)
+        with patch.object(worker, "wait_for_retry", side_effect=wait) as backoff:
             with self.assertLogs("utils.sender_worker", "ERROR"):
                 worker.run()
-        first, retry = self.sender.send_batch.call_args_list
-        self.assertIs(first.args[0], retry.args[0])
-        self.assertEqual(self.reading.to_json.call_count, 2)
+        backoff.assert_called_once_with(1)
+        first, retry, remaining = [
+            call.args[0] for call in self.sender.send_batch.call_args_list
+        ]
+        self.assertEqual([entry[2]["id"] for entry in retry], ["0", "1", "2"])
+        self.assertIs(first[0][2], retry[0][2])
+        self.assertIs(first[1][2], retry[1][2])
+        self.assertEqual(remaining[0][2]["id"], "3")
+        self.assertEqual(translator.call_count, 4)
+
+    def test_individual_retry_skips_success_and_permanent_failure(self):
+        sender = PrintSender()
+        worker = SenderWorker("test", sender, batch={"size": 4})
+        for number in range(4):
+            worker.submit({"number": number}, self.reading, self.context)
+
+        def deliver(name, settings, payload):
+            if settings["number"] == 1:
+                raise PermanentDeliveryError()
+            if settings["number"] == 2:
+                if send.call_count == 3:
+                    raise TimeoutError()
+                worker.stopping.set()
+
+        with (
+            patch.object(sender, "send_message", side_effect=deliver) as send,
+            patch.object(worker, "wait_for_retry", return_value=True) as wait,
+            self.assertLogs("utils.sender_worker", "ERROR"),
+        ):
+            worker.run()
+        wait.assert_called_once_with(1)
+        self.assertEqual(
+            [call.args[1]["number"] for call in send.call_args_list], [0, 1, 2, 2, 3]
+        )
+        self.assertEqual(self.reading.to_json.call_count, 4)
 
     def test_shutdown_interrupts_retry_wait(self):
         worker = SenderWorker("test", self.sender)

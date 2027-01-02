@@ -2,7 +2,6 @@ import json
 import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
-from queue import Queue
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import Mock, patch
@@ -187,6 +186,24 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(original["temperature_centi"], -1234)
         self.assertNotIn("id", original)
 
+    def test_failed_translation_does_not_block_other_senders(self):
+        config = {
+            "name": "kitchen",
+            "decoder": "pvvx",
+            "senders": {"slow": {"translator": "pvvx_d1"}, "fast": {}},
+        }
+        translate = Mock(side_effect=ValueError("invalid reading"))
+        with patch("utils.device.get_translator", return_value=translate):
+            self.gateway.devices[MAC] = Device(MAC, config)
+
+        def scan(handler, stop_event, addresses):
+            handler(MAC, 3, PACKET, -40)
+
+        with patch("main.scan", scan), self.assertLogs("utils.sender_worker", "ERROR"):
+            self.gateway.main()
+        self.slow.send_message.assert_not_called()
+        self.fast.send_message.assert_called_once()
+
     def test_translators_share_one_immutable_context_per_reading(self):
         config = {
             "name": "kitchen",
@@ -306,7 +323,7 @@ class GatewayTests(unittest.TestCase):
         self.fast.send_message.side_effect = fast
         with (
             patch("main.scan", scan),
-            patch("utils.sender_worker.Queue", side_effect=lambda maxsize: Queue(100)),
+            patch("utils.sender_worker.QUEUE_LIMIT", 101),
         ):
             with self.assertLogs("utils.sender_worker", "WARNING") as logs:
                 self.gateway.main()
