@@ -1,3 +1,4 @@
+import json
 import logging
 from collections import deque
 from dataclasses import dataclass
@@ -21,14 +22,15 @@ def build_payload(
     return translator(reading, context)
 
 
-@dataclass(eq=False)
+@dataclass
 class PendingReading:
+    name: str
     settings: dict
-    reading: Reading
-    context: ReadingContext
-    translator: Translator | None
+    payload: dict
     queued_at: float
-    payload: dict | None = None
+
+    def to_record(self) -> dict:
+        return {"name": self.name, "settings": self.settings, "payload": self.payload}
 
 
 class SenderWorker:
@@ -75,18 +77,28 @@ class SenderWorker:
         context: ReadingContext,
         translator: Translator | None = None,
     ) -> None:
+        try:
+            payload = build_payload(reading, context, translator)
+            if not isinstance(payload, dict):
+                raise TypeError("Expected a dictionary payload")
+            pending = PendingReading(context.name, settings, payload, monotonic())
+            record = pending.to_record()
+            if json.loads(json.dumps(record, allow_nan=False)) != record:
+                raise ValueError("Reading changes during JSON round trip")
+        except Exception:
+            logger.exception("%s failed to prepare %s", self.name, context.name)
+            return
+
         with self.ready:
             if len(self.queue) >= QUEUE_LIMIT:
                 logger.warning(
                     "%s queue full, dropped %s reading", self.name, context.name
                 )
                 return
-            self.queue.append(
-                PendingReading(settings, reading, context, translator, monotonic())
-            )
+            self.queue.append(pending)
             self.ready.notify()
 
-    def next_batch(self) -> list[PendingReading]:
+    def next_batch(self, *, retrying: bool) -> list[PendingReading]:
         limit = self.batch_size or 1
         with self.ready:
             while not self.stopping.is_set():
@@ -94,12 +106,7 @@ class SenderWorker:
                     self.ready.wait()
                     continue
                 remaining = self.queue[0].queued_at + self.batch_timeout - monotonic()
-                # A prepared head is ready to retry as soon as backoff ends.
-                if (
-                    self.queue[0].payload is not None
-                    or len(self.queue) >= limit
-                    or remaining <= 0
-                ):
+                if retrying or len(self.queue) >= limit or remaining <= 0:
                     break
                 self.ready.wait(remaining)
             return list(islice(self.queue, limit))
@@ -117,26 +124,12 @@ class SenderWorker:
 
     def run(self) -> None:
         delay = 1
+        retrying = False
         bulk = bool(self.batch_size and not self.individual_batch)
-        while pending := self.next_batch():
-            batch: Batch = []
-            for item in pending:
-                try:
-                    if item.payload is None:
-                        item.payload = build_payload(
-                            item.reading, item.context, item.translator
-                        )
-                except Exception:
-                    logger.exception(
-                        "%s failed to prepare %s", self.name, item.context.name
-                    )
-                    with self.ready:
-                        self.queue.remove(item)
-                    continue
-                batch.append((item.context.name, item.settings, item.payload))
-
-            if not batch:
-                continue
+        while pending := self.next_batch(retrying=retrying):
+            batch: Batch = [
+                (item.name, item.settings, item.payload) for item in pending
+            ]
             deliveries = [batch] if bulk else [[entry] for entry in batch]
             for delivery in deliveries:
                 try:
@@ -154,12 +147,14 @@ class SenderWorker:
                     )
                     if not self.stopping.wait(delay):
                         delay = min(delay * 2, 60)
+                        retrying = True
                         break
                     logger.warning(
                         "%s dropped %d readings on shutdown", self.name, len(delivery)
                     )
                 self.discard(len(delivery))
                 delay = 1
+                retrying = False
 
     def stop(self) -> None:
         with self.ready:

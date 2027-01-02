@@ -186,6 +186,24 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(original["temperature_centi"], -1234)
         self.assertNotIn("id", original)
 
+    def test_failed_translation_does_not_block_other_senders(self):
+        config = {
+            "name": "kitchen",
+            "decoder": "pvvx",
+            "senders": {"slow": {"translator": "pvvx_d1"}, "fast": {}},
+        }
+        translate = Mock(side_effect=ValueError("invalid reading"))
+        with patch("utils.device.get_translator", return_value=translate):
+            self.gateway.devices[MAC] = Device(MAC, config)
+
+        def scan(handler, stop_event, addresses):
+            handler(MAC, 3, PACKET, -40)
+
+        with patch("main.scan", scan), self.assertLogs("utils.sender_worker", "ERROR"):
+            self.gateway.main()
+        self.slow.send_message.assert_not_called()
+        self.fast.send_message.assert_called_once()
+
     def test_translators_share_one_immutable_context_per_reading(self):
         config = {
             "name": "kitchen",

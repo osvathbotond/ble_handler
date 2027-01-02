@@ -90,7 +90,7 @@ PVVX sends raw integers by default. For example, 26.08 °C and 49.98% appear as 
 
 Set `"translator": "pvvx_minimal"` in a device's sender settings for the original five fields. This format uses `temperature` in °C, `humidity` in percent, `battery` in percent, `name`, and `timestamp`. The print examples use this translator.
 
-To add a translator, put a Python module in `src/translators/` and register a function with `@register_translator("name", source="pvvx")` from `utils.plugin_manager`. The function takes `(reading, context)` and returns the complete JSON-compatible dictionary. The gateway checks the source decoder at startup and calls the translator once per reading in the sender worker, before any retries.
+To add a translator, put a Python module in `src/translators/` and register a function with `@register_translator("name", source="pvvx")` from `utils.plugin_manager`. The function takes `(reading, context)` and returns the complete JSON-compatible dictionary. The gateway checks the source decoder at startup and calls the translator once per reading on the BLE scan thread before enqueueing it. Sender settings and payloads must round-trip through JSON without changing values. If preparation or validation fails, the gateway logs the error and skips that reading for the affected sender.
 
 The immutable `ReadingContext` from `translators` contains the configured device's `mac` and `name` and the reading's `measurement_id`. The gateway generates this UUID once per accepted reading and shares the context across senders.
 
@@ -133,5 +133,5 @@ Decoders can define an optional static method `dedup_key(reading)` that returns 
 
 The PVVX decoder in `src/decoders/pvvx.py` uses the measurement counter as its key for both the native implementation in `src/cpp/pvvx_data.cpp` and the Python fallback in `src/decoders/_pvvx_data_py.py`.
 
-Add sender plugins under `src/senders/`. The worker builds the payload once using the configured translator or `reading.to_json(context.name)`. Implement `send_message(name, settings, payload)` with a dictionary as the third argument. For bulk delivery, `send_batch(batch)` receives a list of those same triples. Raise an exception to trigger retries or `PermanentDeliveryError` from `senders._abc` to skip an undeliverable payload.
+Add sender plugins under `src/senders/`. The gateway builds the payload once before enqueueing it using the configured translator or `reading.to_json(context.name)`. Implement `send_message(name, settings, payload)` with a dictionary as the third argument. For bulk delivery, `send_batch(batch)` receives a list of those same triples. Raise an exception to trigger retries or `PermanentDeliveryError` from `senders._abc` to skip an undeliverable payload.
 

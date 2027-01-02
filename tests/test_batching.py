@@ -1,14 +1,14 @@
 import json
 import unittest
 from importlib.util import find_spec
-from threading import Event
+from threading import Condition, Event, Lock
 from unittest.mock import Mock, patch
 
 from senders._abc import Batch, PermanentDeliveryError
 from senders.file import FileSender
 from senders.print import PrintSender
 from translators import ReadingContext
-from utils.sender_worker import SenderWorker, build_payload
+from utils.sender_worker import PendingReading, SenderWorker, build_payload
 
 
 class BatchingTests(unittest.TestCase):
@@ -30,6 +30,77 @@ class BatchingTests(unittest.TestCase):
             build_payload(self.reading, self.context), {"temperature": 21.5}
         )
         self.reading.to_json.assert_called_once_with("kitchen")
+
+    def test_submission_prepares_outside_lock_and_rejects_lossy_json(self):
+        worker = SenderWorker("test", self.sender)
+        lock = Lock()
+        worker.ready = Condition(lock)
+
+        def translate(reading, context):
+            self.assertFalse(lock.locked())
+            return {"id": context.measurement_id}
+
+        worker.submit({"topic": "kitchen"}, self.reading, self.context, translate)
+        self.assertEqual(worker.queue[0].payload, {"id": "id"})
+        with self.assertLogs("utils.sender_worker", "ERROR") as logs:
+            for payload in (
+                {"data": b"raw"},
+                {"data": (1, 2)},
+                {"value": float("nan")},
+            ):
+                worker.submit(
+                    {}, self.reading, self.context, Mock(return_value=payload)
+                )
+            worker.submit({1: "topic"}, self.reading, self.context)
+        self.assertEqual(len(logs.output), 4)
+        self.assertEqual(len(worker.queue), 1)
+
+    def test_pending_queue_round_trip_during_backoff(self):
+        worker = SenderWorker("test", self.sender, batch={"size": 2})
+        translator = Mock(
+            side_effect=lambda reading, context: {"id": context.measurement_id}
+        )
+
+        def submit(number):
+            context = ReadingContext("sensor", f"room-{number}", str(number))
+            worker.submit(
+                {"topic": f"sensor/{number}"}, self.reading, context, translator
+            )
+
+        submit(0)
+        submit(1)
+        self.sender.send_batch.side_effect = [TimeoutError(), None]
+        snapshot = ""
+
+        def capture_during_backoff(delay):
+            nonlocal snapshot
+            submit(2)
+            with worker.ready:
+                snapshot = json.dumps([item.to_record() for item in worker.queue])
+            worker.stopping.set()
+            return True
+
+        with (
+            patch.object(worker.stopping, "wait", side_effect=capture_during_backoff),
+            self.assertLogs("utils.sender_worker", "ERROR"),
+        ):
+            worker.run()
+
+        records = json.loads(snapshot)
+        self.assertEqual(len(records), 3)
+        self.assertEqual(set(records[0]), {"name", "settings", "payload"})
+        receiver = Mock()
+        restored = SenderWorker("test", receiver, batch={"size": 2})
+        restored.queue.extend(
+            PendingReading(**record, queued_at=0) for record in records
+        )
+        restored.start()
+        restored.stop()
+        first, second = [call.args[0] for call in receiver.send_batch.call_args_list]
+        self.assertEqual(first, self.sender.send_batch.call_args_list[0].args[0])
+        self.assertEqual(second, [("room-2", {"topic": "sensor/2"}, {"id": "2"})])
+        self.assertEqual(translator.call_count, 3)
+        self.reading.to_json.assert_not_called()
 
     def test_timeout_flushes_while_idle(self):
         delivered = Event()
