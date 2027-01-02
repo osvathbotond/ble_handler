@@ -3,6 +3,7 @@ import os
 from contextlib import closing
 from http.client import HTTPConnection, HTTPSConnection
 from math import isfinite
+from time import monotonic
 from urllib.parse import urlsplit
 
 from senders._abc import Batch, PermanentDeliveryError, Sender
@@ -25,6 +26,7 @@ class HttpSender(Sender):
             self.path += "?" + url.query
 
         self.timeout = config.get("timeout", 5)
+        self.shutdown_deadline: float | None = None
         if not isfinite(self.timeout) or self.timeout <= 0:
             raise ValueError("HTTP timeout must be a positive number of seconds")
 
@@ -41,9 +43,17 @@ class HttpSender(Sender):
     def teardown(self) -> None:
         self.headers = {}
 
+    def set_shutdown_deadline(self, deadline: float) -> None:
+        self.shutdown_deadline = deadline
+
     def post(self, body: bytes) -> int:
+        timeout = self.timeout
+        if self.shutdown_deadline is not None:
+            timeout = min(timeout, self.shutdown_deadline - monotonic())
+            if timeout <= 0:
+                raise TimeoutError("Shutdown delivery deadline expired")
         with closing(
-            self.connection(self.host, self.port, timeout=self.timeout)
+            self.connection(self.host, self.port, timeout=timeout)
         ) as connection:
             connection.request("POST", self.path, body, self.headers)
             with connection.getresponse() as response:

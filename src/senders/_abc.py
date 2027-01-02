@@ -30,6 +30,9 @@ class Sender(ABC):
     @abstractmethod
     def teardown(self) -> None: ...
 
+    def set_shutdown_deadline(self, deadline: float) -> None:
+        """Allow senders with timeouts to cap final requests by the remaining budget."""
+
     @abstractmethod
     def send_message(self, name: str, settings: dict, payload: dict) -> None: ...
 

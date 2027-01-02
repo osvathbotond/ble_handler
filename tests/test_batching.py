@@ -78,10 +78,10 @@ class BatchingTests(unittest.TestCase):
             with worker.ready:
                 snapshot = json.dumps([item.to_record() for item in worker.queue])
             worker.stopping.set()
-            return True
+            return False
 
         with (
-            patch.object(worker.stopping, "wait", side_effect=capture_during_backoff),
+            patch.object(worker, "wait_for_retry", side_effect=capture_during_backoff),
             self.assertLogs("utils.sender_worker", "ERROR"),
         ):
             worker.run()
@@ -178,7 +178,7 @@ class BatchingTests(unittest.TestCase):
         self.sender.send_message.side_effect = send
         worker.submit({}, self.reading, self.context)
         worker.submit({}, self.reading, self.context)
-        with patch.object(worker.stopping, "wait", return_value=False) as wait:
+        with patch.object(worker, "wait_for_retry", return_value=True) as wait:
             with self.assertLogs("utils.sender_worker", "ERROR"):
                 worker.run()
         self.assertEqual(
@@ -205,7 +205,7 @@ class BatchingTests(unittest.TestCase):
             submit(2)
             submit(3)
             self.assertEqual(self.sender.send_batch.call_count, 1)
-            return False
+            return True
 
         def send(batch):
             if self.sender.send_batch.call_count == 1:
@@ -216,7 +216,7 @@ class BatchingTests(unittest.TestCase):
         with patch("utils.sender_worker.monotonic", return_value=0):
             submit(0)
             submit(1)
-        with patch.object(worker.stopping, "wait", side_effect=wait) as backoff:
+        with patch.object(worker, "wait_for_retry", side_effect=wait) as backoff:
             with self.assertLogs("utils.sender_worker", "ERROR"):
                 worker.run()
         backoff.assert_called_once_with(1)
@@ -245,7 +245,7 @@ class BatchingTests(unittest.TestCase):
 
         with (
             patch.object(sender, "send_message", side_effect=deliver) as send,
-            patch.object(worker.stopping, "wait", return_value=False) as wait,
+            patch.object(worker, "wait_for_retry", return_value=True) as wait,
             self.assertLogs("utils.sender_worker", "ERROR"),
         ):
             worker.run()

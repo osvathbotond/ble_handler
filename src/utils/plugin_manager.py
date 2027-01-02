@@ -2,6 +2,7 @@ import logging
 from collections.abc import Callable
 from importlib import import_module
 from pkgutil import walk_packages
+from time import monotonic
 from typing import TypeVar
 
 import decoders
@@ -10,7 +11,7 @@ import translators
 from decoders._abc import Decoder, Reading
 from senders._abc import Sender
 from translators import ReadingContext, Translator
-from utils.sender_worker import SenderWorker
+from utils.sender_worker import SHUTDOWN_DELIVERY_SECONDS, SenderWorker
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +136,17 @@ def setup_senders(config: dict) -> None:
                 continue
 
             options = config[sender_name].copy()
-            worker = SenderWorker(sender_name, sender, batch=options.pop("batch", None))
+            worker = SenderWorker(
+                sender_name,
+                sender,
+                batch=options.pop("batch", None),
+                snapshot=options.pop("snapshot", None),
+            )
+            if worker.snapshot and any(
+                other.snapshot and other.snapshot.path == worker.snapshot.path
+                for other in _WORKERS.values()
+            ):
+                raise ValueError(f"Duplicate snapshot path: {worker.snapshot.path}")
             sender.setup(options)
             try:
                 worker.start()
@@ -151,8 +162,15 @@ def setup_senders(config: dict) -> None:
 
 # Teardown
 def teardown_senders() -> None:
+    deadline = monotonic() + SHUTDOWN_DELIVERY_SECONDS
+    for worker in _WORKERS.values():
+        worker.request_stop(deadline)
+    errors = []
     for name, worker in _WORKERS.items():
-        worker.stop()
+        try:
+            worker.join()
+        except OSError as exc:
+            errors.append(exc)
         try:
             worker.sender.teardown()
         except Exception:
@@ -160,3 +178,5 @@ def teardown_senders() -> None:
         else:
             logger.info("Stopped sender %s", name)
     _WORKERS.clear()
+    if errors:
+        raise OSError("; ".join(str(error) for error in errors)) from errors[0]
