@@ -36,6 +36,10 @@ class Sender(ABC):
     @abstractmethod
     def send_message(self, name: str, settings: dict, payload: dict) -> None: ...
 
+    def send_alert(self, name: str, alert: dict) -> None:
+        """Optionally deliver a monitoring event outside the measurement stream."""
+        raise PermanentDeliveryError(f"{type(self).__name__} does not support alerts")
+
     def send_batch(self, batch: Batch) -> None:
         """Deliver each reading independently unless the sender supports bulk writes."""
         for name, settings, payload in batch:

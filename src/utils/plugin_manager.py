@@ -95,6 +95,12 @@ def submit_message(
     _WORKERS[sender_name].submit(settings, reading, context, translator)
 
 
+def submit_silence(sender: str, name: str, seconds: int) -> bool:
+    return _WORKERS[sender].enqueue(
+        name, {}, {"type": "silence", "seconds": seconds}, kind="alert"
+    )
+
+
 def get_decoders() -> dict[str, type[Decoder]]:
     return _DECODERS
 

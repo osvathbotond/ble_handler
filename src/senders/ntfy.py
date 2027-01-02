@@ -28,6 +28,21 @@ class NtfySender(JsonPostSender):
         self.active: set[tuple[str, str, str, float, float]] = set()
         super().setup({"url": "https://ntfy.sh/", **config})
 
+    def send_alert(self, name: str, alert: dict) -> None:
+        if (
+            alert.get("type") != "silence"
+            or type(alert.get("seconds")) is not int
+            or alert["seconds"] <= 0
+        ):
+            raise PermanentDeliveryError("Invalid ntfy alert")
+        self.send_payload(
+            {
+                "topic": self.topic,
+                "title": f"{name}: sensor silent",
+                "message": f"No readings for at least {alert['seconds']} seconds",
+            }
+        )
+
     def send_message(self, name: str, settings: dict, payload: dict) -> None:
         alerts = settings.get("alerts")
         if not isinstance(alerts, list) or not alerts:

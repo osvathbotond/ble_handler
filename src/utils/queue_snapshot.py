@@ -45,7 +45,8 @@ class QueueSnapshot:
             for record in records:
                 if (
                     not isinstance(record, dict)
-                    or record.keys() != {"name", "settings", "payload"}
+                    or record.keys() - {"kind"} != {"name", "settings", "payload"}
+                    or record.get("kind", "reading") not in ("reading", "alert")
                     or not isinstance(record["name"], str)
                     or not isinstance(record["settings"], dict)
                     or not isinstance(record["payload"], dict)

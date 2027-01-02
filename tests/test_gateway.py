@@ -7,6 +7,8 @@ from threading import Event
 from unittest.mock import Mock, patch
 
 from main import Discover, Main
+from senders.http import HttpSender
+from senders.ntfy import NtfySender
 from utils import plugin_manager
 from utils.device import Device
 from translators import ReadingContext
@@ -45,6 +47,50 @@ class GatewayTests(unittest.TestCase):
             path.write_text(json.dumps(config))
             with patch("main.load_senders"):
                 self.gateway = Main(path)
+
+    def test_silence_monitoring_is_independent_of_measurement_delivery(self):
+        config = self.gateway.config.config
+        config["senders"]["battery"] = {"type": "ntfy", "topic": "battery"}
+        config["devices"][MAC]["monitoring"] = {
+            "silence": {"sender": "battery", "timeout_seconds": 30}
+        }
+
+        def scan(handler, stop_event, addresses, *, check_silence):
+            check_silence()
+            check_silence()
+            check_silence()
+            handler(MAC, 3, PACKET, -40)
+            handler(MAC, 3, PACKET, -40)
+            check_silence()
+            check_silence()
+
+        with (
+            patch.dict(plugin_manager.get_senders(), ntfy=NtfySender),
+            patch("main.scan", scan),
+            patch("main.monotonic", side_effect=[0, 30, 60, 99, 100]),
+            patch("utils.device.monotonic", side_effect=[60, 70]),
+            patch.object(NtfySender, "send_payload") as publish,
+        ):
+            self.gateway.devices = self.gateway.config.get_devices()
+            self.gateway.main()
+
+        self.fast.send_message.assert_called_once()
+        self.assertEqual(publish.call_count, 2)
+        for call in publish.call_args_list:
+            self.assertEqual(call.args[0]["topic"], "battery")
+            self.assertIn("kitchen", call.args[0]["title"])
+
+    def test_silence_rejects_measurement_only_sender(self):
+        config = self.gateway.config.config
+        config["senders"]["fast"] = {"type": "http"}
+        config["devices"][MAC]["monitoring"] = {
+            "silence": {"sender": "fast", "timeout_seconds": 30}
+        }
+        with (
+            patch.dict(plugin_manager.get_senders(), http=HttpSender),
+            self.assertRaisesRegex(ValueError, "fast.*does not support alerts"),
+        ):
+            self.gateway.config.get_devices()
 
     def test_named_instances_retry_independently(self):
         delivered = Event()
