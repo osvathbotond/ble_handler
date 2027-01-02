@@ -46,6 +46,32 @@ class SnapshotTests(unittest.TestCase):
             with self.subTest(config=config), self.assertRaises(ValueError):
                 SenderWorker("http", self.sender, snapshot=config)
 
+    def test_queue_limit_validation(self):
+        self.assertEqual(self.worker.queue_limit, 1000)
+        for limit in (None, True, 0, -1, 1.5, "12000"):
+            with (
+                self.subTest(limit=limit),
+                self.assertRaisesRegex(ValueError, "queue_limit"),
+            ):
+                SenderWorker("http", self.sender, queue_limit=limit)
+
+    def test_larger_queue_restores_snapshot_and_lower_limit_preserves_it(self):
+        config = {**self.config, "threshold": 1001}
+        worker = SenderWorker("http", self.sender, snapshot=config, queue_limit=12000)
+        entry = {"name": "room", "settings": {}, "payload": {}}
+        worker.checkpoint([entry] * 1001)
+        previous = self.path.read_bytes()
+        with self.assertRaisesRegex(
+            ValueError, "1001 pending readings exceed queue_limit 1000"
+        ):
+            self.worker.start()
+        self.assertEqual(self.path.read_bytes(), previous)
+        self.sender.send_message.assert_not_called()
+        worker.start()
+        worker.stop()
+        self.assertEqual(self.sender.send_message.call_count, 1001)
+        self.assertFalse(self.path.exists())
+
     def test_bad_snapshot_aborts_start_without_overwriting(self):
         entry = {"name": "room", "settings": {}, "payload": {}}
         document = {"version": 1, "sender_id": "http", "pending": [entry]}

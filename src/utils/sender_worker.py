@@ -13,7 +13,7 @@ from translators import ReadingContext, Translator
 from utils.queue_snapshot import QueueSnapshot
 
 logger = logging.getLogger(__name__)
-QUEUE_LIMIT = 1000
+DEFAULT_QUEUE_LIMIT = 1000
 SAVE_RETRY_SECONDS = 5
 SHUTDOWN_DELIVERY_SECONDS = 8
 
@@ -44,9 +44,13 @@ class SenderWorker:
         sender: Sender,
         batch: dict | None = None,
         snapshot: dict | None = None,
+        queue_limit: int = DEFAULT_QUEUE_LIMIT,
     ) -> None:
         self.name = name
         self.sender = sender
+        if type(queue_limit) is not int or queue_limit < 1:
+            raise ValueError(f"{name} queue_limit must be a positive integer")
+        self.queue_limit = queue_limit
         self.batch_size = 0
         self.batch_timeout = 0.0
         if batch is not None:
@@ -64,7 +68,9 @@ class SenderWorker:
                     f"{name} batch timeout_seconds must be positive and finite"
                 )
         self.snapshot = (
-            QueueSnapshot(name, snapshot, QUEUE_LIMIT) if snapshot is not None else None
+            QueueSnapshot(name, snapshot, self.queue_limit)
+            if snapshot is not None
+            else None
         )
         self.next_threshold = self.snapshot.threshold if self.snapshot else 0
         self.has_snapshot = False
@@ -134,7 +140,7 @@ class SenderWorker:
                     "%s stopped, dropped %s reading", self.name, context.name
                 )
                 return
-            if len(self.queue) >= QUEUE_LIMIT:
+            if len(self.queue) >= self.queue_limit:
                 logger.warning(
                     "%s queue full, dropped %s reading", self.name, context.name
                 )

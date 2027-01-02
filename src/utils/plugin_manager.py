@@ -11,7 +11,11 @@ import translators
 from decoders._abc import Decoder, Reading
 from senders._abc import Sender
 from translators import ReadingContext, Translator
-from utils.sender_worker import SHUTDOWN_DELIVERY_SECONDS, SenderWorker
+from utils.sender_worker import (
+    DEFAULT_QUEUE_LIMIT,
+    SHUTDOWN_DELIVERY_SECONDS,
+    SenderWorker,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +145,7 @@ def setup_senders(config: dict) -> None:
                 sender,
                 batch=options.pop("batch", None),
                 snapshot=options.pop("snapshot", None),
+                queue_limit=options.pop("queue_limit", DEFAULT_QUEUE_LIMIT),
             )
             if worker.snapshot and any(
                 other.snapshot and other.snapshot.path == worker.snapshot.path

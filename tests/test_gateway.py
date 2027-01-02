@@ -321,13 +321,12 @@ class GatewayTests(unittest.TestCase):
 
         self.slow.send_message.side_effect = slow
         self.fast.send_message.side_effect = fast
-        with (
-            patch("main.scan", scan),
-            patch("utils.sender_worker.QUEUE_LIMIT", 101),
-        ):
+        self.gateway.config.config["senders"]["slow"]["queue_limit"] = 101
+        with patch("main.scan", scan):
             with self.assertLogs("utils.sender_worker", "WARNING") as logs:
                 self.gateway.main()
         self.assertIn("slow queue full", logs.output[0])
+        self.slow.setup.assert_called_once_with({})
         self.assertEqual(self.fast.send_message.call_count, 102)
         counters = [
             call.args[2]["counter"] for call in self.slow.send_message.call_args_list
