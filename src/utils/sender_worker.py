@@ -1,6 +1,8 @@
 import logging
-from queue import Empty, Full, Queue
-from threading import TIMEOUT_MAX, Event, Thread
+from collections import deque
+from dataclasses import dataclass
+from itertools import islice
+from threading import TIMEOUT_MAX, Condition, Event, Thread
 from time import monotonic
 
 from decoders._abc import Reading
@@ -8,6 +10,7 @@ from senders._abc import Batch, PermanentDeliveryError, Sender
 from translators import ReadingContext, Translator
 
 logger = logging.getLogger(__name__)
+QUEUE_LIMIT = 1000
 
 
 def build_payload(
@@ -16,6 +19,16 @@ def build_payload(
     if translator is None:
         return reading.to_json(context.name)
     return translator(reading, context)
+
+
+@dataclass(eq=False)
+class PendingReading:
+    settings: dict
+    reading: Reading
+    context: ReadingContext
+    translator: Translator | None
+    queued_at: float
+    payload: dict | None = None
 
 
 class SenderWorker:
@@ -38,9 +51,8 @@ class SenderWorker:
                 raise ValueError(
                     f"{name} batch timeout_seconds must be positive and finite"
                 )
-        self.queue: Queue[
-            tuple[dict, Reading, ReadingContext, Translator | None] | None
-        ] = Queue(maxsize=1000)
+        self.queue: deque[PendingReading] = deque()
+        self.ready = Condition()
         self.stopping = Event()
         self.individual_batch = (
             getattr(type(sender), "send_batch", None) is Sender.send_batch
@@ -63,81 +75,94 @@ class SenderWorker:
         context: ReadingContext,
         translator: Translator | None = None,
     ) -> None:
-        try:
-            self.queue.put_nowait((settings, reading, context, translator))
-        except Full:
-            logger.warning("%s queue full, dropped %s reading", self.name, context.name)
+        with self.ready:
+            if len(self.queue) >= QUEUE_LIMIT:
+                logger.warning(
+                    "%s queue full, dropped %s reading", self.name, context.name
+                )
+                return
+            self.queue.append(
+                PendingReading(settings, reading, context, translator, monotonic())
+            )
+            self.ready.notify()
+
+    def next_batch(self) -> list[PendingReading]:
+        limit = self.batch_size or 1
+        with self.ready:
+            while not self.stopping.is_set():
+                if not self.queue:
+                    self.ready.wait()
+                    continue
+                remaining = self.queue[0].queued_at + self.batch_timeout - monotonic()
+                # A prepared head is ready to retry as soon as backoff ends.
+                if (
+                    self.queue[0].payload is not None
+                    or len(self.queue) >= limit
+                    or remaining <= 0
+                ):
+                    break
+                self.ready.wait(remaining)
+            return list(islice(self.queue, limit))
+
+    def discard(self, count: int) -> None:
+        with self.ready:
+            for _ in range(count):
+                self.queue.popleft()
 
     def deliver(self, batch: Batch, *, bulk: bool) -> None:
-        delay = 1
-        while True:
-            try:
-                if bulk:
-                    self.sender.send_batch(batch)
-                else:
-                    self.sender.send_message(*batch[0])
-                return
-            except PermanentDeliveryError:
-                logger.exception("%s rejected %d readings", self.name, len(batch))
-                return
-            except Exception:
-                logger.exception(
-                    "%s failed to send %d readings, retrying in %ds",
-                    self.name,
-                    len(batch),
-                    delay,
-                )
-                if self.stopping.wait(delay):
-                    logger.warning(
-                        "%s dropped %d readings on shutdown", self.name, len(batch)
-                    )
-                    return
-                delay = min(delay * 2, 60)
-
-    def flush(self, batch: Batch) -> None:
-        if self.individual_batch:
-            for entry in batch:
-                self.deliver([entry], bulk=False)
+        if bulk:
+            self.sender.send_batch(batch)
         else:
-            self.deliver(batch, bulk=True)
+            self.sender.send_message(*batch[0])
 
     def run(self) -> None:
-        batch: Batch = []
-        deadline = 0.0
-        while True:
-            timeout = None
-            if batch:
-                timeout = deadline - monotonic()
-                if len(batch) >= self.batch_size or timeout <= 0:
-                    self.flush(batch)
-                    batch = []
+        delay = 1
+        bulk = bool(self.batch_size and not self.individual_batch)
+        while pending := self.next_batch():
+            batch: Batch = []
+            for item in pending:
+                try:
+                    if item.payload is None:
+                        item.payload = build_payload(
+                            item.reading, item.context, item.translator
+                        )
+                except Exception:
+                    logger.exception(
+                        "%s failed to prepare %s", self.name, item.context.name
+                    )
+                    with self.ready:
+                        self.queue.remove(item)
                     continue
-            try:
-                message = self.queue.get(timeout=timeout)
-            except Empty:
-                continue
-            if message is None:
-                if batch:
-                    self.flush(batch)
-                return
+                batch.append((item.context.name, item.settings, item.payload))
 
-            settings, reading, context, translator = message
-            try:
-                payload = build_payload(reading, context, translator)
-            except Exception:
-                logger.exception("%s failed to prepare %s", self.name, context.name)
+            if not batch:
                 continue
-
-            entry = (context.name, settings, payload)
-            if self.batch_size:
-                if not batch:
-                    deadline = monotonic() + self.batch_timeout
-                batch.append(entry)
-            else:
-                self.deliver([entry], bulk=False)
+            deliveries = [batch] if bulk else [[entry] for entry in batch]
+            for delivery in deliveries:
+                try:
+                    self.deliver(delivery, bulk=bulk)
+                except PermanentDeliveryError:
+                    logger.exception(
+                        "%s rejected %d readings", self.name, len(delivery)
+                    )
+                except Exception:
+                    logger.exception(
+                        "%s failed to send %d readings, retrying in %ds",
+                        self.name,
+                        len(delivery),
+                        delay,
+                    )
+                    if not self.stopping.wait(delay):
+                        delay = min(delay * 2, 60)
+                        break
+                    logger.warning(
+                        "%s dropped %d readings on shutdown", self.name, len(delivery)
+                    )
+                self.discard(len(delivery))
+                delay = 1
 
     def stop(self) -> None:
-        # The stop signal follows all pending readings in the queue.
-        self.stopping.set()
-        self.queue.put(None)
+        with self.ready:
+            self.stopping.set()
+            self.ready.notify()
         self.thread.join()
